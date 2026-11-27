@@ -356,6 +356,97 @@ test('the run tool picks sandbox flags by access', async ($, on) => {
   expect(seen[3]?.slice(0, 4)).toEqual(['agy', '--mode', 'accept-edits', '--sandbox'])
 })
 
+// A Windows host whose Store pwsh sits in WindowsApps, and a repository at D:/r/app opened in its sub folder.
+const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: string[][], addFails = false) => {
+  const vars: Record<string, string> = {
+    OS: 'Windows_NT',
+    USERPROFILE: 'C:/u',
+    PATH: 'C:\\bin;C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps;C:\\x',
+  }
+  on('env.get', (_, e) => ({ value: vars[(e as { name: string }).name] }))
+  on('process.run', (_, e) => {
+    const argv = (e as { argv: string[] }).argv
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '' } })
+    if (argv[0] === 'where.exe') return ok('C:\\bin\\codex.exe\r\n')
+    gitCalls.push(argv)
+    if (argv.includes('--show-toplevel')) return ok('D:/r/app\n')
+    if (argv.includes('--show-prefix')) return ok('sub/\n')
+    if (argv[1] === 'worktree') return addFails ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: HEAD is not a commit' } } : ok('')
+    return { value: { exitCode: 1, stdout: '', stderr: '' } }
+  })
+}
+
+type Spawned = { argv: string[]; cwd?: string; env?: Record<string, string>; input?: string }
+
+test('a write run gets its own worktree, and Codex a PATH without WindowsApps', async ($, on) => {
+  stubEngine(on)
+  const gitCalls: string[][] = []
+  windowsRepo(on, gitCalls)
+  const seen: Spawned[] = []
+  on('process.spawn', async function* (_, e) {
+    seen.push(e as unknown as Spawned)
+    throw new Error('stop')
+  })
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build', access: 'write', cwd: 'D:/r/app/sub' })
+  for (let i = 0; i < 40 && seen.length < 1; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  const started = JSON.parse(String(ran.result)) as { id: string; worktree: string; branch: string }
+  expect(started.worktree).toBe(`C:/u/.claude/harness-seer/worktrees/app-${started.id}`)
+  expect(started.branch).toBe(`harness/${started.id}`)
+  expect(gitCalls.find(argv => argv[1] === 'worktree')).toEqual(['git', 'worktree', 'add', '-b', started.branch, started.worktree, 'HEAD'])
+  const child = seen[0]
+  expect(child?.argv.slice(0, 5)).toEqual(['C:\\bin\\codex.exe', 'exec', '-s', 'workspace-write', '--skip-git-repo-check'])
+  expect(child?.cwd).toBe(`${started.worktree}/sub`)
+  expect(child?.env?.PATH).toBe('C:\\bin;C:\\x')
+  expect(child?.env?.Path).toBe('C:\\bin;C:\\x')
+  expect(child?.input).toContain('Windows PowerShell 5.1')
+  expect(child?.input).toContain('do not run git add or git commit')
+  expect(child?.input?.endsWith('build')).toBe(true)
+})
+
+test('a write run can stay in place, and a read run never gets a worktree', async ($, on) => {
+  stubEngine(on)
+  const gitCalls: string[][] = []
+  windowsRepo(on, gitCalls)
+  const seen: Spawned[] = []
+  on('process.spawn', async function* (_, e) {
+    seen.push(e as unknown as Spawned)
+    throw new Error('stop')
+  })
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'agy', prompt: 'fix', access: 'write', worktree: false, cwd: 'D:/r/app' })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'review', cwd: 'D:/r/app' })
+  const bad = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'x', access: 'write', worktree: 'yes' })
+  for (let i = 0; i < 40 && seen.length < 2; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  expect(bad.deny).toContain('worktree must be true or false')
+  expect(gitCalls).toEqual([])
+  expect(seen.map(one => one.cwd)).toEqual(['D:/r/app', 'D:/r/app'])
+  expect(seen[0]?.env).toBeUndefined()
+  expect(seen[0]?.argv.at(-1)).toBe('fix')
+  expect(seen[1]?.input).not.toContain('git commit')
+})
+
+test('a worktree git refuses stops the run before it starts', async ($, on) => {
+  stubEngine(on)
+  windowsRepo(on, [], true)
+  let spawned = 0
+  on('process.spawn', async function* () {
+    spawned += 1
+    throw new Error('stop')
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build', access: 'write', cwd: 'D:/r/app' })
+  expect(ran.deny).toContain('HEAD is not a commit')
+  expect(ran.deny).toContain('worktree: false')
+  expect(spawned).toBe(0)
+  const list = await $.tool.call({ tool: 'mcp__harness-seer__result' })
+  expect(String(list.result)).toBe('[]')
+})
+
 test('a subagent shows with its model and ends with its turn', async ($, on) => {
   stubEngine(on)
   on('agent.spawn', () => ({ agentId: 'ag1', model: 'claude-haiku-5-5' }))
@@ -544,7 +635,7 @@ test('TaskStop ends the run it stops', async ($, on) => {
   expect(listed[0]?.state).toBe('cancelled')
 })
 
-// The shape Google's quota summary answered with on 2026-11-08, fractions changed.
+// The shape Google's quota summary answered with on 2026-11-08, fractions changed. It no longer has an Argon group.
 const AGY_SUMMARY = JSON.stringify({
   groups: [
     { displayName: 'Gemini Models', buckets: [
@@ -552,16 +643,14 @@ const AGY_SUMMARY = JSON.stringify({
       { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: '2026-11-08T06:50:31Z' },
     ] },
     { displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-5h', window: '5h', resetTime: '2026-11-08T06:50:31Z' }] },
-    { displayName: 'Gemini 4 Argon', buckets: [{ bucketId: 'x', window: 'weekly', remainingFraction: 0.5, resetTime: '2026-11-14T08:15:11Z' }] },
   ],
 })
 
 test('agy quota groups are read, the tightest window per group first', () => {
   expect(agyGroupName('Gemini Models')).toBe('gemini')
   expect(agyGroupName('Claude and GPT models')).toBe('claude/gpt')
-  expect(agyGroupName('Gemini 4 Argon')).toBe('argon')
   const limits = agyLimits(AGY_SUMMARY, 1)
-  expect(limits?.groups.map(group => group.name)).toEqual(['gemini', 'claude/gpt', 'argon'])
+  expect(limits?.groups.map(group => group.name)).toEqual(['gemini', 'claude/gpt'])
   expect(limits?.groups[0]?.windows.map(one => [one.windowMinutes, Math.round(one.usedPercent)])).toEqual([[300, 0], [10080, 18]])
   // No fraction but a reset time: used up until it resets.
   expect(limits?.groups[1]?.windows[0]?.usedPercent).toBe(100)
@@ -599,7 +688,8 @@ test('agy limits show from the stored login, and the token stays out of state an
   expect(sent.every(url => url.startsWith('https://oauth2.googleapis.com/') || url.startsWith('https://daily-cloudcode-pa.googleapis.com/'))).toBe(true)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /argon 7D 50%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /gemini 7D 18%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /claude\/gpt 5h 100%/ })).toBeDefined()
   await ui.unmount()
   const listed = String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)
   expect(listed).not.toContain('SECRET')

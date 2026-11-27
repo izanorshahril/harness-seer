@@ -97,9 +97,11 @@ const argvFor = (
   effort: string,
   prompt: string,
   access: Access = 'read',
+  exe = kind,
 ): { argv: string[]; input?: string } => {
   if (kind === 'codex') {
-    const argv = ['codex', 'exec', '-s', access === 'write' ? 'workspace-write' : 'read-only']
+    // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
+    const argv = [exe, 'exec', '-s', access === 'write' ? 'workspace-write' : 'read-only', '--skip-git-repo-check']
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
     // The prompt goes in on stdin so long briefs do not hit argv limits.
@@ -109,6 +111,75 @@ const argvFor = (
   if (model) argv.push('--model', model)
   if (effort) argv.push('--effort', effort)
   return { argv: [...argv, '--print', prompt] }
+}
+
+const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
+
+// Codex's Windows sandbox runs commands under a restricted token, which cannot start an app
+// execution alias such as the Microsoft Store's pwsh.exe in WindowsApps: every shell command
+// then fails with CreateProcessAsUserW error 5. Without those folders on PATH, Codex falls back
+// to Windows PowerShell. codex itself is found on the full PATH first, in case it lives there.
+const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Record<string, string>; windows: boolean }> => {
+  try {
+    if ((await $.env.get('OS')) !== 'Windows_NT') return { exe: 'codex', windows: false }
+    const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
+    if (!path) return { exe: 'codex', windows: true }
+    const found = await $.process.run(['where.exe', 'codex'], { timeoutMs: 10_000 }).catch(() => undefined)
+    const exe =
+      found?.exitCode === 0
+        ? found.stdout
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .find(line => /\.exe$/i.test(line)) ?? 'codex'
+        : 'codex'
+    const kept = path
+      .split(';')
+      .filter(dir => dir && !WINDOWS_APPS.test(dir))
+      .join(';')
+    // Both spellings, so whichever the host's environment uses is replaced, not doubled.
+    return { exe, env: { PATH: kept, Path: kept }, windows: true }
+  } catch {
+    return { exe: 'codex', windows: false }
+  }
+}
+
+type Place = { cwd?: string; worktree?: string; branch?: string } | { deny: string }
+
+const git = ($: EngineInterface, args: string[], cwd?: string) =>
+  $.process.run(['git', ...args], { cwd, timeoutMs: 120_000 }).catch(() => undefined)
+
+/** A write run gets its own worktree from the caller's HEAD, unless cwd is not in a git repository. */
+const placeRun = async ($: EngineInterface, id: string, cwd: string | undefined): Promise<Place> => {
+  const top = await git($, ['rev-parse', '--show-toplevel'], cwd)
+  if (!top || top.exitCode !== 0) return { cwd }
+  const root = top.stdout.trim()
+  const prefix = ((await git($, ['rev-parse', '--show-prefix'], cwd))?.stdout ?? '').trim().replace(/\/$/, '')
+  const home = await homeOf($)
+  if (!home) return { deny: 'Could not find the home folder for the run\'s worktree. Pass worktree: false to run in place.' }
+  const name = (root.split(/[\\/]/).pop() || 'repo').replace(/[^\w.-]/g, '_')
+  const worktree = `${home.replace(/\\/g, '/')}/.claude/harness-seer/worktrees/${name}-${id}`
+  const branch = `harness/${id}`
+  const added = await git($, ['worktree', 'add', '-b', branch, worktree, 'HEAD'], root)
+  if (!added || added.exitCode !== 0) {
+    const why = (added?.stderr || 'git did not start').trim().slice(0, 300)
+    return { deny: `Could not create a worktree for the run: ${why} Pass worktree: false to run in place.` }
+  }
+  return { cwd: prefix ? `${worktree}/${prefix}` : worktree, worktree, branch }
+}
+
+/** What the agent is told about where it runs, so it does not spend turns finding out. */
+const launchNote = (kind: 'codex' | 'agy', access: Access, place: { worktree?: string; branch?: string }, windows: boolean) => {
+  const lines: string[] = []
+  if (place.worktree) {
+    lines.push(
+      `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
+    )
+  }
+  if (kind === 'codex' && windows) lines.push('Your shell is Windows PowerShell 5.1; pwsh is not available.')
+  if (kind === 'codex' && access === 'write') {
+    lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
+  }
+  return lines.length ? `Launcher note: ${lines.join(' ')}\n\n` : ''
 }
 
 const newId = (kind: Kind, now: number) => {
@@ -539,7 +610,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode. access "write" is for implementation: the agent edits files inside cwd itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on); use a git worktree as cwd to keep its edits apart. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. To continue a run in a later round, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -553,7 +624,11 @@ export const register: Register = (on, options) => {
             enum: ['read', 'write'],
             description: 'read (default): no file edits. write: may edit files inside cwd.',
           },
-          cwd: { type: 'string', description: 'Working directory; default the session cwd. With write access, edits land here.' },
+          cwd: { type: 'string', description: 'Working directory, or the repository a write run\'s worktree is made from; default the session cwd.' },
+          worktree: {
+            type: 'boolean',
+            description: 'Write access only. true (default): run in a new git worktree. false: edit cwd in place.',
+          },
         },
         required: ['harness', 'prompt'],
       },
@@ -599,10 +674,12 @@ export const register: Register = (on, options) => {
       effort?: string
       access?: string
       cwd?: string
+      worktree?: unknown
     }
     if (input.harness !== 'codex' && input.harness !== 'agy') return { deny: 'harness must be "codex" or "agy".' }
     const access = input.access ?? 'read'
     if (access !== 'read' && access !== 'write') return { deny: 'access must be "read" or "write".' }
+    if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
     const kind = input.harness
     const prompt = input.prompt ?? ''
     if (!prompt.trim()) return { deny: 'prompt is empty.' }
@@ -613,6 +690,10 @@ export const register: Register = (on, options) => {
     const model = input.model ?? ''
     const effort = input.effort ?? ''
     const title = (input.title ?? prompt.split('\n')[0] ?? '').slice(0, 80)
+    // Placed before the row exists, so a refused worktree leaves no failed row behind.
+    const place = access === 'write' && input.worktree !== false ? await placeRun($, id, input.cwd) : { cwd: input.cwd }
+    if ('deny' in place) return { deny: place.deny }
+    const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy', windows: false }
     await startRun($, setting, {
       id,
       kind,
@@ -624,12 +705,15 @@ export const register: Register = (on, options) => {
       startedAt: now,
       summary: '',
       output: '',
+      worktree: place.worktree,
+      branch: place.branch,
     })
 
-    const { argv, input: stdin } = argvFor(kind, model, effort, prompt, access)
+    const brief = launchNote(kind, access, place, launch.windows) + prompt
+    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
-      child = $.process.spawn({ argv, cwd: input.cwd, input: stdin })
+      child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
     } catch (err) {
       const summary = `Could not run ${kind}: ${String(err)}`
       await patchRun($, id, { state: 'failed', endedAt: await $.clock.now(), exitCode: null, summary })
@@ -683,14 +767,18 @@ export const register: Register = (on, options) => {
       try {
         $.ui.toast(`${kind} ${state}: ${redact(title)}`)
         if (!cancelled) {
-          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}. Read it with ${RESULT_TOOL}.` })
+          const where = place.worktree
+            ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there. For another round on them, pass that path as cwd with worktree: false.`
+            : ''
+          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.` })
         }
       } catch {
         // The row shows the end; only the notice is lost.
       }
     })()
 
-    return { result: JSON.stringify({ id, state: 'running', note: `Started. Read it later with ${RESULT_TOOL}.` }) }
+    const where = place.worktree ? { worktree: place.worktree, branch: place.branch } : { cwd: place.cwd ?? '(session cwd)' }
+    return { result: JSON.stringify({ id, state: 'running', ...where, note: `Started. Read it later with ${RESULT_TOOL}.` }) }
   }).catch(() => ({ deny: 'harness-seer: the run tool failed to start.' }))
 
   on('tool.call', { tool: RESULT_TOOL }, async ($, e) => {

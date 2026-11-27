@@ -29,6 +29,10 @@ export type Run = {
   agentId?: string
   tokens?: number
   steps?: number
+  /** The git worktree a write run was given, made for it from the caller's HEAD. Never shared. */
+  worktree?: string
+  /** That worktree's branch. */
+  branch?: string
 }
 
 /** A run as other sessions read it: never the output, nor a summary drawn from it. */
