@@ -357,7 +357,7 @@ test('the run tool picks sandbox flags by access', async ($, on) => {
 })
 
 // A Windows host whose Store pwsh sits in WindowsApps, and a repository at D:/r/app opened in its sub folder.
-const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: string[][], addFails = false) => {
+const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: string[][], addFails = false, pwsh = '') => {
   const vars: Record<string, string> = {
     OS: 'Windows_NT',
     USERPROFILE: 'C:/u',
@@ -367,7 +367,8 @@ const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: st
   on('process.run', (_, e) => {
     const argv = (e as { argv: string[] }).argv
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '' } })
-    if (argv[0] === 'where.exe') return ok('C:\\bin\\codex.exe\r\n')
+    if (argv[0] === 'where.exe' && argv[1] === 'codex') return ok('C:\\bin\\codex.exe\r\n')
+    if (argv[0] === 'where.exe') return pwsh ? ok(pwsh) : { value: { exitCode: 1, stdout: '', stderr: '' } }
     gitCalls.push(argv)
     if (argv.includes('--show-toplevel')) return ok('D:/r/app\n')
     if (argv.includes('--show-prefix')) return ok('sub/\n')
@@ -381,7 +382,8 @@ type Spawned = { argv: string[]; cwd?: string; env?: Record<string, string>; inp
 test('a write run gets its own worktree, and Codex a PATH without WindowsApps', async ($, on) => {
   stubEngine(on)
   const gitCalls: string[][] = []
-  windowsRepo(on, gitCalls)
+  // Only the Store's pwsh is on PATH, so Codex falls back to Windows PowerShell.
+  windowsRepo(on, gitCalls, false, 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe\r\n')
   const seen: Spawned[] = []
   on('process.spawn', async function* (_, e) {
     seen.push(e as unknown as Spawned)
@@ -401,9 +403,27 @@ test('a write run gets its own worktree, and Codex a PATH without WindowsApps', 
   expect(child?.cwd).toBe(`${started.worktree}/sub`)
   expect(child?.env?.PATH).toBe('C:\\bin;C:\\x')
   expect(child?.env?.Path).toBe('C:\\bin;C:\\x')
-  expect(child?.input).toContain('Windows PowerShell 5.1')
+  expect(child?.input).toContain('Your shell is Windows PowerShell 5.1')
   expect(child?.input).toContain('do not run git add or git commit')
   expect(child?.input?.endsWith('build')).toBe(true)
+})
+
+test('Codex gets PowerShell 7 when a folder it keeps on PATH has pwsh', async ($, on) => {
+  stubEngine(on)
+  const gitCalls: string[][] = []
+  windowsRepo(on, gitCalls, false, 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe\r\nC:\\Program Files\\PowerShell\\7\\pwsh.exe\r\n')
+  const seen: Spawned[] = []
+  on('process.spawn', async function* (_, e) {
+    seen.push(e as unknown as Spawned)
+    throw new Error('stop')
+  })
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build', access: 'write', cwd: 'D:/r/app/sub' })
+  for (let i = 0; i < 40 && seen.length < 1; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  expect(seen[0]?.input).toContain('Your shell is PowerShell 7 (pwsh).')
+  expect(seen[0]?.input).not.toContain('Windows PowerShell 5.1')
 })
 
 test('a write run can stay in place, and a read run never gets a worktree', async ($, on) => {

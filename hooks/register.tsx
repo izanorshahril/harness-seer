@@ -117,13 +117,15 @@ const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
 
 // Codex's Windows sandbox runs commands under a restricted token, which cannot start an app
 // execution alias such as the Microsoft Store's pwsh.exe in WindowsApps: every shell command
-// then fails with CreateProcessAsUserW error 5. Without those folders on PATH, Codex falls back
-// to Windows PowerShell. codex itself is found on the full PATH first, in case it lives there.
-const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Record<string, string>; windows: boolean }> => {
+// then fails with CreateProcessAsUserW error 5. Without those folders on PATH, Codex's shell is
+// PowerShell 7 if a folder left on PATH has pwsh.exe, else Windows PowerShell 5.1. codex itself is
+// found on the full PATH first, in case it lives there.
+const WINDOWS_POWERSHELL = 'Windows PowerShell 5.1; pwsh is not available to you'
+const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Record<string, string>; shell?: string }> => {
   try {
-    if ((await $.env.get('OS')) !== 'Windows_NT') return { exe: 'codex', windows: false }
+    if ((await $.env.get('OS')) !== 'Windows_NT') return { exe: 'codex' }
     const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
-    if (!path) return { exe: 'codex', windows: true }
+    if (!path) return { exe: 'codex', shell: WINDOWS_POWERSHELL }
     const found = await $.process.run(['where.exe', 'codex'], { timeoutMs: 10_000 }).catch(() => undefined)
     const exe =
       found?.exitCode === 0
@@ -136,10 +138,14 @@ const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Rec
       .split(';')
       .filter(dir => dir && !WINDOWS_APPS.test(dir))
       .join(';')
+    // Only matches outside WindowsApps count: those are the folders kept on PATH, so Codex can reach them.
+    const pwsh = await $.process.run(['where.exe', 'pwsh'], { timeoutMs: 10_000 }).catch(() => undefined)
+    const usable =
+      pwsh?.exitCode === 0 && pwsh.stdout.split(/\r?\n/).some(line => line.trim() !== '' && !WINDOWS_APPS.test(line))
     // Both spellings, so whichever the host's environment uses is replaced, not doubled.
-    return { exe, env: { PATH: kept, Path: kept }, windows: true }
+    return { exe, env: { PATH: kept, Path: kept }, shell: usable ? 'PowerShell 7 (pwsh)' : WINDOWS_POWERSHELL }
   } catch {
-    return { exe: 'codex', windows: false }
+    return { exe: 'codex' }
   }
 }
 
@@ -168,14 +174,14 @@ const placeRun = async ($: EngineInterface, id: string, cwd: string | undefined)
 }
 
 /** What the agent is told about where it runs, so it does not spend turns finding out. */
-const launchNote = (kind: 'codex' | 'agy', access: Access, place: { worktree?: string; branch?: string }, windows: boolean) => {
+const launchNote = (kind: 'codex' | 'agy', access: Access, place: { worktree?: string; branch?: string }, shell: string | undefined) => {
   const lines: string[] = []
   if (place.worktree) {
     lines.push(
       `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
     )
   }
-  if (kind === 'codex' && windows) lines.push('Your shell is Windows PowerShell 5.1; pwsh is not available.')
+  if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
   if (kind === 'codex' && access === 'write') {
     lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
   }
@@ -693,7 +699,7 @@ export const register: Register = (on, options) => {
     // Placed before the row exists, so a refused worktree leaves no failed row behind.
     const place = access === 'write' && input.worktree !== false ? await placeRun($, id, input.cwd) : { cwd: input.cwd }
     if ('deny' in place) return { deny: place.deny }
-    const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy', windows: false }
+    const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy' }
     await startRun($, setting, {
       id,
       kind,
@@ -709,7 +715,7 @@ export const register: Register = (on, options) => {
       branch: place.branch,
     })
 
-    const brief = launchNote(kind, access, place, launch.windows) + prompt
+    const brief = launchNote(kind, access, place, launch.shell) + prompt
     const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
