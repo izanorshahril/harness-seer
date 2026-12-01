@@ -226,11 +226,16 @@ test('sharing leaves output out, and drops self and old sessions', () => {
   expect(freshOthers([shared, old, fresh], 's1', 90_000_001).map(one => one.session)).toEqual(['s3'])
 })
 
-test('icons animate only while running, and the band shows what runs', () => {
+test('icons animate and stay bright only while running; ended ones dim', () => {
   for (const kind of ['codex', 'agy', 'claude', 'shell'] as const) {
     expect(iconSvg(kind, 'running').source).toContain('animation:')
     expect(iconSvg(kind, 'done').source).not.toContain('@keyframes')
     expect(iconSvg(kind, 'running').source).toContain('prefers-reduced-motion')
+    expect(iconSvg(kind, 'running').source).not.toContain('<g opacity=".55">')
+    expect(critterSvg(kind, 'running', 0, 2, true).source).not.toContain('<g opacity=".55">')
+    for (const state of ['done', 'failed', 'cancelled', 'lost'] as const) {
+      expect(iconSvg(kind, state).source).toContain('<g opacity=".55">')
+    }
   }
   expect(bandSvg({})).toBeNull()
   expect(bandSvg({ codex: 2 })?.source).toContain('CODEX')

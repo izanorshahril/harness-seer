@@ -247,12 +247,13 @@ const crew = (kind: Kind, look: number, live: boolean) => {
   }
 }
 
-/** A run's character: its kind's body in its own look, moving while it runs (unless held still), badged once it ends. */
+/** A run's character: its kind's body in its own look, moving while it runs (unless held still), dimmed and badged once it ends. */
 export const critterSvg = (kind: Kind, state: RunState, look = 0, scale = 2, still = false): Drawing => {
   // `still` holds a running character's first frame, so a long list does not all move at once.
   const live = state === 'running' && !still
   const { css, body } = crew(kind, look, live)
-  const dim = state === 'cancelled' || state === 'lost' ? ' opacity=".55"' : ''
+  // Every ended run dims its body; the badge stays at full strength so the state still reads.
+  const dim = state === 'running' ? '' : ' opacity=".55"'
   const shadow = `<ellipse cx="10" cy="17.3" rx="${kind === 'agy' ? 4 : 6.5}" ry=".6" fill="#000" opacity=".35"/>`
   const width = Math.round(GRID.width * scale)
   const height = Math.round(GRID.height * scale)

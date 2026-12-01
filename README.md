@@ -90,5 +90,7 @@ claude plugin test .
 ```
 
 All motion is CSS, so the system's reduced-motion setting stops it.
+Only running characters move, and only the newest four of them; the rest hold still.
+A run's character dims once it ends, and its state badge stays at full strength.
 Text in the band uses Outfit, embedded as a subset under the SIL Open Font License ([assets/OFL.txt](assets/OFL.txt)).
 `hooks/art.ts` holds every drawing, and `assets/capture.ts` rebuilds the preview and the icon with Bun and headless Edge.
