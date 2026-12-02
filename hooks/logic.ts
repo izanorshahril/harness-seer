@@ -486,26 +486,32 @@ export const agyGroupName = (display: string): string => {
   return (short || name || 'agy').slice(0, 16)
 }
 
-/** Agy's quota summary (`retrieveUserQuotaSummary`) as limits per model group; buckets without a window are left out. */
+/**
+ * Agy's usage, as `agy --print /usage --output-format json` prints it (`command.data.groups`), as limits per
+ * model group; buckets without a window are left out.
+ */
 export const agyLimits = (text: string, seenAt: number): AgyLimits | undefined => {
   try {
-    const data = JSON.parse(text) as { groups?: unknown }
-    if (!Array.isArray(data.groups)) return undefined
+    const data = JSON.parse(text) as { command?: { data?: { groups?: unknown } } }
+    const list = data?.command?.data?.groups
+    if (!Array.isArray(list)) return undefined
     const groups: AgyGroup[] = []
-    for (const group of data.groups.slice(0, 8) as { displayName?: unknown; buckets?: unknown }[]) {
+    for (const group of list.slice(0, 8) as { name?: unknown; buckets?: unknown }[]) {
       if (!Array.isArray(group?.buckets)) continue
       const windows: Limit[] = []
-      for (const bucket of group.buckets.slice(0, 8) as { window?: unknown; remainingFraction?: unknown; resetTime?: unknown; disabled?: unknown }[]) {
+      for (const bucket of group.buckets.slice(0, 8) as { window?: unknown; remaining_fraction?: unknown; reset_time?: unknown; disabled?: unknown }[]) {
         const minutes = AGY_WINDOW_MINUTES[String(bucket?.window ?? '')]
         if (!minutes || bucket.disabled === true) continue
+        // An unused window resets at the epoch, which means no reset is pending.
+        const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN
+        const resetsAt = Number.isFinite(reset) && reset > 0 ? reset : undefined
         // A bucket that reports no fraction but a reset time is used up until then.
-        const left = typeof bucket.remainingFraction === 'number' ? bucket.remainingFraction : bucket.resetTime ? 0 : undefined
+        const left = typeof bucket.remaining_fraction === 'number' ? bucket.remaining_fraction : resetsAt ? 0 : undefined
         if (left === undefined || !Number.isFinite(left)) continue
-        const reset = typeof bucket.resetTime === 'string' ? Date.parse(bucket.resetTime) : NaN
-        windows.push({ usedPercent: Math.max(0, Math.min(100, (1 - left) * 100)), windowMinutes: minutes, resetsAt: Number.isFinite(reset) ? reset : undefined })
+        windows.push({ usedPercent: Math.max(0, Math.min(100, (1 - left) * 100)), windowMinutes: minutes, resetsAt })
       }
       windows.sort((a, b) => a.windowMinutes - b.windowMinutes)
-      if (windows.length > 0) groups.push({ name: agyGroupName(String(group.displayName ?? '')), windows })
+      if (windows.length > 0) groups.push({ name: agyGroupName(String(group.name ?? '')), windows })
     }
     return groups.length > 0 ? { groups, seenAt } : undefined
   } catch {

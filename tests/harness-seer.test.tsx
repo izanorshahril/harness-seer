@@ -416,6 +416,7 @@ const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: st
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '' } })
     if (argv[0] === 'where.exe' && argv[1] === 'codex') return ok('C:\\bin\\codex.exe\r\n')
     if (argv[0] === 'where.exe') return pwsh ? ok(pwsh) : { value: { exitCode: 1, stdout: '', stderr: '' } }
+    if (argv[0] === 'agy') return { value: { exitCode: 1, stdout: '', stderr: '' } }
     gitCalls.push(argv)
     if (argv.includes('--show-toplevel')) return ok('D:/r/app\n')
     if (argv.includes('--show-prefix')) return ok('sub/\n')
@@ -702,15 +703,26 @@ test('TaskStop ends the run it stops', async ($, on) => {
   expect(listed[0]?.state).toBe('cancelled')
 })
 
-// The shape Google's quota summary answered with on 2026-11-08, fractions changed. It no longer has an Argon group.
+// The shape `agy --print /usage --output-format json` printed on 2026-12-02, fractions changed and descriptions cut.
 const AGY_SUMMARY = JSON.stringify({
-  groups: [
-    { displayName: 'Gemini Models', buckets: [
-      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.82, resetTime: '2026-11-14T08:27:46Z' },
-      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: '2026-11-08T06:50:31Z' },
-    ] },
-    { displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-5h', window: '5h', resetTime: '2026-11-08T06:50:31Z' }] },
-  ],
+  conversation_id: '',
+  status: 'SUCCESS',
+  usage: { total_tokens: 0 },
+  command: {
+    name: 'usage',
+    data: {
+      groups: [
+        { name: 'Gemini Models', buckets: [
+          { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.82, reset_time: '2026-12-08T08:32:47Z' },
+          { id: 'gemini-5h', window: '5h', remaining_fraction: 1, reset_time: '2026-12-02T09:47:41Z' },
+        ] },
+        { name: 'Claude and GPT models', buckets: [
+          { id: '3p-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+          { id: '3p-5h', window: '5h', reset_time: '2026-12-02T09:47:41Z' },
+        ] },
+      ],
+    },
+  },
 })
 
 test('agy quota groups are read, the tightest window per group first', () => {
@@ -721,45 +733,43 @@ test('agy quota groups are read, the tightest window per group first', () => {
   expect(limits?.groups[0]?.windows.map(one => [one.windowMinutes, Math.round(one.usedPercent)])).toEqual([[300, 0], [10080, 18]])
   // No fraction but a reset time: used up until it resets.
   expect(limits?.groups[1]?.windows[0]?.usedPercent).toBe(100)
+  // An epoch reset is an unused window, with no reset pending.
+  expect(limits?.groups[1]?.windows[1]?.resetsAt).toBeUndefined()
   expect(agyLimits('not json', 1)).toBeUndefined()
+  expect(agyLimits('{"status":"SUCCESS"}', 1)).toBeUndefined()
 })
 
-test('agy limits show from the stored login, and the token stays out of state and output', async ($, on) => {
+test('agy limits come from the agy CLI, never from its login or Google directly', async ($, on) => {
   stubEngine(on)
-  const sent: string[] = []
+  const ran: string[][] = []
+  const read: string[] = []
+  let fetched = 0
   on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'USERPROFILE' ? 'C:/u' : undefined }))
-  on('fs.exists', (_, e) => ({ value: String((e as { path: string }).path).replace(/\\/g, '/').endsWith('acp_token.json') }))
+  on('fs.exists', () => ({ value: false }))
   on('fs.read', (_, e) => {
-    const path = String((e as { path: string }).path).replace(/\\/g, '/')
-    if (path.endsWith('acp_token.json')) {
-      return { value: JSON.stringify({ client_id: 'cid', client_secret: 'sec', refresh_token: 'REFRESH-SECRET', token_uri: 'https://oauth2.googleapis.com/token', project_id: 'proj-1' }) }
-    }
+    read.push(String((e as { path: string }).path))
     throw new Error('missing')
   })
   on('fs.list', () => ({ value: [] }))
-  on('http.fetch', (_, e) => {
-    const { url, init } = e as { url: string; init?: { body?: string; headers?: Record<string, string> } }
-    sent.push(url)
-    if (url.startsWith('https://oauth2.googleapis.com/')) {
-      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ access_token: 'ACCESS-SECRET', expires_in: 3599 }) } }
-    }
-    expect(init?.headers?.Authorization).toBe('Bearer ACCESS-SECRET')
-    expect(init?.body).toBe('{"project":"proj-1"}')
-    return { value: { status: 200, ok: true, headers: {}, text: AGY_SUMMARY } }
+  on('http.fetch', () => {
+    fetched++
+    return { value: { status: 500, ok: false, headers: {}, text: '' } }
+  })
+  on('process.run', (_, e) => {
+    const argv = (e as { argv: string[] }).argv
+    ran.push(argv)
+    return { value: { exitCode: 0, stdout: argv[0] === 'agy' ? AGY_SUMMARY : '', stderr: '' } }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  for (let i = 0; i < 50 && !sent.some(url => url.includes('Quota')); i++) await new Promise<void>(done => setTimeout(done, 10))
-  // The login goes only to Google's token service, once; the quota call follows it.
-  expect(sent[0]).toBe('https://oauth2.googleapis.com/token')
-  expect(sent.filter(url => url.includes('oauth2')).length).toBe(1)
-  expect(sent.every(url => url.startsWith('https://oauth2.googleapis.com/') || url.startsWith('https://daily-cloudcode-pa.googleapis.com/'))).toBe(true)
+  for (let i = 0; i < 50 && !ran.some(argv => argv[0] === 'agy'); i++) await new Promise<void>(done => setTimeout(done, 10))
+  expect(ran.find(argv => argv[0] === 'agy')).toEqual(['agy', '--print', '/usage', '--output-format', 'json', '--print-timeout', '60s'])
+  expect(fetched).toBe(0)
+  expect(read.some(path => path.includes('acp_token'))).toBe(false)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /gemini 7D 18%/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /claude\/gpt 5h 100%/ })).toBeDefined()
   await ui.unmount()
-  const listed = String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)
-  expect(listed).not.toContain('SECRET')
 })
 
 test('paths, file names, emails and secrets are hidden from what is shown and shared', () => {

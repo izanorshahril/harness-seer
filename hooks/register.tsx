@@ -233,17 +233,13 @@ const readCodexLimits = async ($: EngineInterface) => {
   }
 }
 
-// Agy keeps its quota in memory only, so it is asked of Google the way Antigravity's own quota view asks:
-// the stored Antigravity login is refreshed, then the quota summary is fetched. The access token lives in
-// this module only; it is never put in state, in the shared files or in any output.
-const AGY_TOKEN_HOST = 'oauth2.googleapis.com'
-const AGY_QUOTA_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary'
+// Agy's quota is asked of the official CLI (`agy --print /usage`), the route Antigravity's terms allow:
+// its login and Google's internal endpoints are never touched here, since using that login outside the
+// Antigravity runtime breaks the terms. The command runs no model turn and writes no conversation.
+const AGY_USAGE = ['agy', '--print', '/usage', '--output-format', 'json', '--print-timeout', '60s']
 const AGY_EVERY_MS = 5 * 60_000
-const AGY_CLIENT = (home: string) =>
-  `antigravity/hub/2.26.0 (aidev_client; os_type=${/^[A-Za-z]:/.test(home) ? 'windows' : home.startsWith('/Users/') ? 'darwin' : 'linux'}; arch=amd64)`
 let agyUse: AgyLimits | undefined
 let agyNote = ''
-let agyToken: { value: string; until: number } | undefined
 
 let agyPending: Promise<void> | undefined
 
@@ -257,56 +253,18 @@ const readAgyLimits = ($: EngineInterface): Promise<void> => {
 
 const readAgyOnce = async ($: EngineInterface) => {
   try {
-    const home = await homeOf($)
-    if (!home) return
-    const path = `${home}/.gemini/antigravity-acp/acp_token.json`
-    if (!(await $.fs.exists(path))) {
-      agyNote = 'no Antigravity login file'
+    const answer = await $.process.run(AGY_USAGE, { timeoutMs: 90_000 })
+    if (answer.exitCode !== 0) {
+      agyNote = `Agy quota unavailable (agy exited ${answer.exitCode})`
       return
     }
-    const login = JSON.parse(await $.fs.read(path)) as Record<string, unknown>
-    const text = (key: string) => (typeof login[key] === 'string' ? (login[key] as string) : '')
-    const tokenUri = text('token_uri')
-    const host = /^https:\/\/([^/:?#]+)(?:[/?#]|$)/.exec(tokenUri)?.[1] ?? ''
-    // The login is only ever sent to Google's own token service.
-    if (host !== AGY_TOKEN_HOST || !text('refresh_token') || !text('client_id') || !text('project_id')) {
-      agyNote = 'Antigravity login file not usable'
+    const limits = agyLimits(answer.stdout, await $.clock.now())
+    if (!limits) {
+      agyNote = 'Agy quota unavailable (agy gave no usage)'
       return
     }
-    const now = await $.clock.now()
-    if (!agyToken || agyToken.until <= now) {
-      const form = ['client_id', 'client_secret', 'refresh_token']
-        .map(key => `${key}=${encodeURIComponent(text(key))}`)
-        .concat('grant_type=refresh_token')
-        .join('&')
-      const refreshed = await $.http.fetch(tokenUri, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form })
-      if (!refreshed.ok) {
-        agyToken = undefined
-        agyNote = `Antigravity login refused (${refreshed.status}); sign in to agy again`
-        return
-      }
-      const answer = JSON.parse(refreshed.text) as { access_token?: unknown; expires_in?: unknown }
-      if (typeof answer.access_token !== 'string') return
-      const life = typeof answer.expires_in === 'number' ? answer.expires_in : 3600
-      // Renewed five minutes before Google says it lapses.
-      agyToken = { value: answer.access_token, until: now + Math.max(60, life - 300) * 1000 }
-    }
-    const quota = await $.http.fetch(AGY_QUOTA_URL, {
-      method: 'POST',
-      // Google answers 403 to a client that does not name itself as Antigravity.
-      headers: { Authorization: `Bearer ${agyToken.value}`, 'Content-Type': 'application/json', 'User-Agent': AGY_CLIENT(home) },
-      body: JSON.stringify({ project: text('project_id') }),
-    })
-    if (quota.status === 401) agyToken = undefined
-    if (!quota.ok) {
-      agyNote = `Agy quota unavailable (${quota.status})`
-      return
-    }
-    const limits = agyLimits(quota.text, now)
-    if (limits) {
-      agyUse = limits
-      agyNote = ''
-    }
+    agyUse = limits
+    agyNote = ''
   } catch {
     agyNote = 'Agy quota unavailable'
   }
