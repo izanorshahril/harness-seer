@@ -3,7 +3,7 @@
 // The characters are drawn here for this mod in the style of cache-seer's mascot; none is a vendor's mascot or logo.
 
 import { ADVANCE, FONT } from './font'
-import type { Kind, RunState } from '../types'
+import type { Kind, RunState, Task } from '../types'
 
 export const BG = '#24221c'
 export const TEXT = '#e8e2d2'
@@ -227,8 +227,99 @@ export const lookParts = (look: number) => {
   return { hat: n % HATS.length, ink: Math.floor(n / HATS.length) % HAT_INKS.length }
 }
 
-/** The body, hat and extras of one look, and its motion while it runs. */
-const crew = (kind: Kind, look: number, live: boolean) => {
+// ---------- Task props ----------
+// What a run is for picks its prop: a reviewer's glasses, an explorer's binoculars, a coder's tool.
+// Glasses are worn across the eyes; a held tool is drawn in front of the body's lower-left.
+// Every glasses grid is 12 by 4, drawn at (4, eyeRow - 1); every held tool is 6 by 9, drawn at (0, 9).
+
+export type Gear = { name: string; worn: boolean; rows: readonly string[] }
+
+const TOOL_INK: Palette = { W: '#a77b4f', w: '#7a5532', M: '#c9c3b3', m: '#8f8a7e', K: '#2b2a26', Y: '#f5c542', R: '#e8574b', B: '#4f8df5', G: '#53c26b', L: '#9fd0ff' }
+const GLASS_INK: Palette = { F: '#f2efe6', L: '#9fd0ff', K: '#2b2a26' }
+
+/** The props each task can call for, in the order a look picks them. */
+export const PROPS: Readonly<Record<Task, readonly Gear[]>> = {
+  review: [
+    { name: 'glasses A', worn: true, rows: ['.FFFF..FFFF.', 'FLKKLFFLKKLF', 'FLKKL..LKKLF', '.FFFF..FFFF.'] },
+    { name: 'glasses B', worn: true, rows: ['FFFFF..FFFFF', 'FLKKLFFLKKLF', 'FLKKL..LKKLF', 'FFFFF..FFFFF'] },
+    {
+      name: 'magnifier A',
+      worn: false,
+      rows: ['..MMM.', '.MLLLm', '.MLLBm', '.mLBBm', '..mmm.', '.Ww...', 'Ww....', 'Ww....', 'w.....'],
+    },
+    {
+      name: 'magnifier B',
+      worn: false,
+      rows: ['......', '..KKK.', '.KMLLK', '.KLLLK', '.KLLBK', '.YKKK.', '.Ww...', 'Ww....', 'w.....'],
+    },
+  ],
+  explore: [
+    {
+      name: 'binoculars A',
+      worn: false,
+      rows: ['......', 'LL..LL', 'mK..mK', 'mK..mK', 'mKMMmK', 'mK..mK', 'mK..mK', '.m..m.', '......'],
+    },
+    {
+      name: 'binoculars B',
+      worn: false,
+      rows: ['......', '.m..m.', '.KmmK.', 'mKYYKm', 'mK..Km', 'mK..Km', 'mK..Km', 'LL..LL', '......'],
+    },
+    {
+      name: 'compass A',
+      worn: false,
+      rows: ['......', '..YY..', '.YYYY.', 'YKKKRY', 'YKKRKY', 'YKMKKY', 'YMKKKY', '.YYYY.', '......'],
+    },
+    {
+      name: 'compass B',
+      worn: false,
+      rows: ['..mm..', '..YY..', '.KKKK.', 'KYYYYK', 'KYKRYK', 'KYMKYK', 'KYYYYK', '.KKKK.', '......'],
+    },
+  ],
+  code: [
+    {
+      name: 'pickaxe A',
+      worn: false,
+      rows: ['..MM..', '.MMMM.', 'MmYmmM', 'm..W.m', '..Ww..', '..Ww..', '.Ww...', '.Ww...', 'Ww....'],
+    },
+    {
+      name: 'pickaxe B',
+      worn: false,
+      rows: ['...MM.', '.MMMMM', 'Mm..mm', 'm...Y.', '...Ww.', '..Ww..', '..Ww..', '.Ww...', 'Ww....'],
+    },
+    {
+      name: 'hammer A',
+      worn: false,
+      rows: ['.MMMM.', 'MMMMMm', 'mmmmmm', '.mmmm.', '...Ww.', '...Ww.', '...Ww.', '...Ww.', '...ww.'],
+    },
+    {
+      name: 'hammer B',
+      worn: false,
+      rows: ['......', 'M.MMM.', 'MMMMmM', 'm.mm.m', '..Yw..', '..Ww..', '..Ww..', '..Ww..', '.ww...'],
+    },
+    {
+      // Redrawn by hand: the agent's dark body vanished against the pane's background.
+      name: 'gamepad A',
+      worn: false,
+      rows: ['......', '......', '......', '.KKKK.', 'KBBBBK', 'KMMBRK', 'KBBBBK', '.KKKK.', '......'],
+    },
+    {
+      name: 'gamepad B',
+      worn: false,
+      rows: ['......', '......', '......', '.KKKK.', 'KMMMMK', 'KKMKRK', 'KMMMYK', '.KKKK.', '......'],
+    },
+  ],
+}
+
+/** The prop a run's look wears or holds for its task; none when the run has no task. */
+export const propFor = (task: Task | undefined, look: number): Gear | undefined => {
+  if (!task) return undefined
+  const list = PROPS[task]
+  const n = ((Math.floor(look) % LOOKS) + LOOKS) % LOOKS
+  return list.length > 0 ? list[n % list.length] : undefined
+}
+
+/** The body, hat, prop and extras of one look, and its motion while it runs. */
+const crew = (kind: Kind, look: number, live: boolean, gear?: Gear) => {
   const parts = lookParts(look)
   const hat = HATS[parts.hat] ?? { rows: [] }
   const coat = COATS[kind]
@@ -240,18 +331,20 @@ const crew = (kind: Kind, look: number, live: boolean) => {
   // Eyelids that blink shut over the open eyes now and then.
   const [left, right] = body.eyes
   const lids = `<path class="lids" d="M${left} ${body.eyeRow}h2v1h-2zM${right} ${body.eyeRow}h2v1h-2z" fill="${coat[body.lid]}"/>`
+  // A prop comes after the lids, so worn glasses stay in front of a blink.
+  const propArt = gear ? (gear.worn ? pixels(gear.rows, GLASS_INK, 4, body.eyeRow - 1) : pixels(gear.rows, TOOL_INK, 0, 9)) : ''
   const hatArt = hat.rows.length > 0 ? `<g class="hat${hat.cls ? ` ${hat.cls}` : ''}">${pixels(hat.rows, HAT_INKS[parts.ink] ?? HAT_INKS[0] ?? {}, 3, hatY)}</g>` : ''
   return {
     css: live ? CREW_CSS + MOTION[kind] : '',
-    body: `<g class="fig" shape-rendering="crispEdges">${art}${live ? lids : ''}${hatArt}</g>`,
+    body: `<g class="fig" shape-rendering="crispEdges">${art}${live ? lids : ''}${propArt ? `<g class="gear">${propArt}</g>` : ''}${hatArt}</g>`,
   }
 }
 
-/** A run's character: its kind's body in its own look, moving while it runs (unless held still), dimmed and badged once it ends. */
-export const critterSvg = (kind: Kind, state: RunState, look = 0, scale = 2, still = false): Drawing => {
+/** A run's character: its kind's body in its own look and the prop its task calls for, moving while it runs (unless held still), dimmed and badged once it ends. */
+export const critterSvg = (kind: Kind, state: RunState, look = 0, scale = 2, still = false, task?: Task): Drawing => {
   // `still` holds a running character's first frame, so a long list does not all move at once.
   const live = state === 'running' && !still
-  const { css, body } = crew(kind, look, live)
+  const { css, body } = crew(kind, look, live, propFor(task, look))
   // Every ended run dims its body; the badge stays at full strength so the state still reads.
   const dim = state === 'running' ? '' : ' opacity=".55"'
   const shadow = `<ellipse cx="10" cy="17.3" rx="${kind === 'agy' ? 4 : 6.5}" ry=".6" fill="#000" opacity=".35"/>`

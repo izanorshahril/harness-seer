@@ -22,12 +22,18 @@ const cells = kinds
   // Each cell wears another look, as neighbouring runs of one kind do in the pane.
   .map(kind => `<tr><td>${kind}</td>${states.map((state, i) => `<td>${iconSvg(kind, state, i * 3 + 1).source}</td>`).join('')}</tr>`)
   .join('')
+// What each task calls for, one prop a column: each kind wears another of its task's props.
+const tasks = [undefined, 'review', 'explore', 'code'] as const
+const taskRows = tasks
+  .map(task => `<tr><td>${task ?? 'none'}</td>${kinds.map((kind, i) => `<td>${critterSvg(kind, 'running', i, 2, true, task).source}</td>`).join('')}</tr>`)
+  .join('')
 await shoot(
   `<!doctype html><body style="margin:0;background:${BG};color:${TEXT};font:13px system-ui;padding:12px"><div>${bandSvg({ codex: 2, agy: 1, claude: 3, shell: 1 })?.source}</div>` +
-    `<table style="margin-top:10px;border-spacing:14px 6px"><tr><td></td>${states.map(s => `<td>${s}</td>`).join('')}</tr>${cells}</table></body>`,
+    `<table style="margin-top:10px;border-spacing:14px 6px"><tr><td></td>${states.map(s => `<td>${s}</td>`).join('')}</tr>${cells}</table>` +
+    `<table style="margin-top:10px;border-spacing:14px 6px"><tr><td></td>${kinds.map(k => `<td>${k}</td>`).join('')}</tr>${taskRows}</table></body>`,
   'media/preview.png',
   470,
-  290,
+  540,
 )
 await shoot(
   `<!doctype html><body style="margin:0;background:${BG};display:grid;place-items:center;height:100vh"><div style="zoom:11">${critterSvg('agy', 'running', 0, 2, true).source}</div></body>`,

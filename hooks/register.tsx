@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Kind, Run, RunState, SharedRun, SharedSession } from '../types'
+import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
 import { BG, EMPTY, KIND_HUE, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg } from './art'
 import type { AgyLimits, CodexLimits, Limit, LogUsage, TaskEnd } from './logic'
 import {
@@ -12,6 +12,7 @@ import {
   applyTabs,
   claimTabsByTitle,
   asSharedSession,
+  asTask,
   codexLimits,
   codexLogUsage,
   compactCount,
@@ -36,10 +37,12 @@ import {
   summarize,
   tabIdOf,
   tail,
+  taskEnds,
+  taskOfAgent,
+  taskOfRun,
   tokensOf,
   toneOf,
   usageFigure,
-  taskEnds,
   terminalTabTitles,
   terminalTabs,
   trimRuns,
@@ -630,6 +633,12 @@ export const register: Register = (on, options) => {
             enum: ['read', 'write'],
             description: 'read (default): no file edits. write: may edit files inside cwd.',
           },
+          task: {
+            type: 'string',
+            enum: ['review', 'explore', 'code'],
+            description:
+              'What the run is for; its character wears or holds a prop for it. review: glasses. explore: binoculars or a compass, for exploring a codebase or researching the web. code: a pickaxe, hammer or gamepad. Default: review for read, code for write.',
+          },
           cwd: { type: 'string', description: 'Working directory, or the repository a write run\'s worktree is made from; default the session cwd.' },
           worktree: {
             type: 'boolean',
@@ -679,12 +688,14 @@ export const register: Register = (on, options) => {
       model?: string
       effort?: string
       access?: string
+      task?: unknown
       cwd?: string
       worktree?: unknown
     }
     if (input.harness !== 'codex' && input.harness !== 'agy') return { deny: 'harness must be "codex" or "agy".' }
     const access = input.access ?? 'read'
     if (access !== 'read' && access !== 'write') return { deny: 'access must be "read" or "write".' }
+    if (input.task !== undefined && asTask(input.task) === undefined) return { deny: 'task must be "review", "explore" or "code".' }
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
     const kind = input.harness
     const prompt = input.prompt ?? ''
@@ -711,6 +722,7 @@ export const register: Register = (on, options) => {
       startedAt: now,
       summary: '',
       output: '',
+      task: taskOfRun(access, asTask(input.task)),
       worktree: place.worktree,
       branch: place.branch,
     })
@@ -991,6 +1003,7 @@ export const register: Register = (on, options) => {
         startedAt: at,
         summary: e.subagentType,
         output: '',
+        task: taskOfAgent(e.subagentType),
         agentId: started.agentId,
         tokens: 0,
         steps: 0,
@@ -1055,7 +1068,7 @@ export const register: Register = (on, options) => {
     const STATE_WORD: Readonly<Record<RunState, string>> = { running: '●', done: '✓ done', failed: '✕ failed', cancelled: '○ cancelled', lost: '? unknown' }
 
     const card = (run: SharedRun, mine: boolean, prefix: string): RenderElement => {
-      const art = critterSvg(run.kind, run.state, lookOf(run), 1.5, !moving.has(run.id))
+      const art = critterSvg(run.kind, run.state, lookOf(run), 1.5, !moving.has(run.id), run.task)
       const hue = KIND_HUE[run.kind]
       const live = run.state === 'running'
       const expected = usual(run.kind)

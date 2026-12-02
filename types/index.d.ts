@@ -2,6 +2,9 @@ export type Kind = 'codex' | 'agy' | 'claude' | 'shell'
 
 export type RunState = 'running' | 'done' | 'failed' | 'cancelled' | 'lost'
 
+/** What a run is for. It picks the prop its character wears or holds; none is drawn without one. */
+export type Task = 'review' | 'explore' | 'code'
+
 export type Run = {
   id: string
   kind: Kind
@@ -25,6 +28,8 @@ export type Run = {
   logId?: string
   /** Which of its kind's characters draws this run (a hat and a coat). */
   look?: number
+  /** What the run is for, which picks its prop. Set when the run starts. */
+  task?: Task
   /** The subagent this run is, as `$.agent.list()` names it. */
   agentId?: string
   tokens?: number

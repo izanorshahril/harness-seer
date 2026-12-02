@@ -1,9 +1,12 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { LOOKS, bandSvg, critterSvg, iconSvg, lookParts } from '../hooks/art'
+import { LOOKS, PROPS, bandSvg, critterSvg, iconSvg, lookParts, propFor } from '../hooks/art'
 import {
   applyEnds,
   agyGroupName,
+  asTask,
+  taskOfAgent,
+  taskOfRun,
   agyLimits,
   agyLogUsage,
   applyTabs,
@@ -239,6 +242,45 @@ test('icons animate and stay bright only while running; ended ones dim', () => {
   }
   expect(bandSvg({})).toBeNull()
   expect(bandSvg({ codex: 2 })?.source).toContain('CODEX')
+})
+
+test('a task picks its prop, and a run with no task draws none', () => {
+  expect(propFor(undefined, 3)).toBeUndefined()
+  for (const task of ['review', 'explore', 'code'] as const) {
+    expect(PROPS[task].length).toBeGreaterThan(0)
+    for (const gear of PROPS[task]) {
+      // Glasses cover a 12 by 4 face box; a held tool is a 6 by 9 box at the body's lower-left.
+      expect(gear.rows.length).toBe(gear.worn ? 4 : 9)
+      for (const row of gear.rows) expect(row.length).toBe(gear.worn ? 12 : 6)
+    }
+    // Neighbouring looks wear or hold different props, so every prop of a task is reachable.
+    const picked = PROPS[task].map((_, i) => propFor(task, i)?.name)
+    expect(new Set(picked).size).toBe(PROPS[task].length)
+  }
+  expect(critterSvg('codex', 'running', 0, 2, true).source).not.toContain('class="gear"')
+  expect(critterSvg('codex', 'running', 0, 2, true, 'code').source).toContain('class="gear"')
+  expect(critterSvg('codex', 'done', 0, 2, false, 'review').source).toContain('<g opacity=".55">')
+})
+
+test('the task comes from the caller, the access, or the subagent type', () => {
+  expect(asTask('explore')).toBe('explore')
+  expect(asTask('nope')).toBeUndefined()
+  expect(asTask(7)).toBeUndefined()
+  expect(taskOfRun('read', undefined)).toBe('review')
+  expect(taskOfRun('write', undefined)).toBe('code')
+  expect(taskOfRun('read', 'explore')).toBe('explore')
+  expect(taskOfAgent('Explore')).toBe('explore')
+  expect(taskOfAgent('code-review')).toBe('review')
+  expect(taskOfAgent('implementer')).toBe('code')
+  expect(taskOfAgent('general-purpose')).toBeUndefined()
+  expect(taskOfAgent('claude-code-guide')).toBeUndefined()
+})
+
+test('a task survives sharing, and an unknown one is dropped', () => {
+  const shared = share('s1', '/p', 1, [{ ...running, id: 'c', kind: 'codex', source: 'tool', task: 'code', taskId: undefined }])
+  expect(asSharedSession(JSON.parse(JSON.stringify(shared)))?.runs[0]?.task).toBe('code')
+  const odd = asSharedSession({ session: 's', updatedAt: 1, runs: [{ ...running, task: 'juggle' }] })
+  expect(odd?.runs[0]?.task).toBeUndefined()
 })
 
 test('a foreground codex call shows done; an unrelated one does not show', async ($, on) => {

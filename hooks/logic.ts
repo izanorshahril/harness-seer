@@ -1,6 +1,6 @@
 // Pure rules: what counts as a run, how a run ends, what other sessions see.
 
-import type { Kind, Run, RunState, SharedRun, SharedSession } from '../types'
+import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
 
 export const QUIET_AFTER_MS = 90_000
 export const FORGET_AFTER_MS = 24 * 60 * 60 * 1000
@@ -8,6 +8,7 @@ const MAX_SHARED_RUNS = 30
 const MAX_READ_RUNS = 200
 const KINDS: readonly Kind[] = ['codex', 'agy', 'claude', 'shell']
 const STATES: readonly RunState[] = ['running', 'done', 'failed', 'cancelled', 'lost']
+export const TASKS: readonly Task[] = ['review', 'explore', 'code']
 
 // A command position, optional wrappers, optional folders, then the program.
 // `env` takes `-u NAME`, short and long flags and `NAME=value` before the program it runs.
@@ -251,6 +252,7 @@ export const share = (session: string, project: string, updatedAt: number, list:
       cached: run.cached,
       steps: run.steps,
       look: run.look,
+      task: run.task,
     }),
   ),
 })
@@ -287,6 +289,7 @@ export const asSharedSession = (value: unknown): SharedSession | undefined => {
       cached: count(run.cached),
       steps: count(run.steps),
       look: count(run.look),
+      task: asTask(run.task),
     })
   }
   return { session: one.session.slice(0, 80), project: text(one.project, 80), updatedAt, runs }
@@ -437,6 +440,21 @@ export const lookOf = (run: Pick<Run, 'id' | 'look'>): number => {
   for (const ch of run.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
   return hash
 }
+
+/** A task as a caller or a file names it, or undefined when it names none this mod knows. */
+export const asTask = (value: unknown): Task | undefined => (TASKS as readonly unknown[]).includes(value) ? (value as Task) : undefined
+
+/** A subagent's task from its type: review, explore or code by the word it names, checked in that order. */
+export const taskOfAgent = (subagentType: string): Task | undefined => {
+  if (/review|audit|critic|verif/i.test(subagentType)) return 'review'
+  if (/explor|research|search|investigat/i.test(subagentType)) return 'explore'
+  // `code` alone is left out: claude-code-guide answers questions and does not write code.
+  if (/implement|engineer|coder|coding|develop|build/i.test(subagentType)) return 'code'
+  return undefined
+}
+
+/** A harness run's task: the one its caller named, else a read run reviews and a write run codes. */
+export const taskOfRun = (access: 'read' | 'write', named: Task | undefined): Task => named ?? (access === 'write' ? 'code' : 'review')
 
 // `<<EOF`, `<<-'EOF'` or `<<"EOF"`, its body, and the line that closes it.
 const HEREDOC = /<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
