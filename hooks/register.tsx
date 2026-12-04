@@ -69,6 +69,9 @@ let codexUse: CodexLimits | undefined
 const LIMITS_EVERY_MS = 60_000
 // Limits older than this are labelled with their age: Codex writes them only while it runs.
 const STALE_LIMITS_MS = 6 * 3_600_000
+// Usage columns, in cells: the label fits `Codex used`, a window fits `5h 100%`, each with a cell to spare.
+const LIMIT_LABEL_W = 11
+const LIMIT_CELL_W = 8
 // How many running characters move at once; the rest hold still.
 const MAX_MOVING = 4
 
@@ -1128,7 +1131,8 @@ export const register: Register = (on, options) => {
       live.length && !narrow ? `longest ${clock(longest)}` : '',
     ].filter(Boolean)
 
-    // One line a harness: what is left in each window, the tightest first, and when the next one resets.
+    // One line a harness: each window in a fixed-width column, so the Codex and Agy lines align, then
+    // when the soonest half-used window resets.
     const limitLine = (
       key: string,
       label: string,
@@ -1143,26 +1147,37 @@ export const register: Register = (on, options) => {
         .filter(item => item.part.resetsAt && item.part.resetsAt > now && item.part.usedPercent >= 50)
         .sort((a, b) => (a.part.resetsAt ?? 0) - (b.part.resetsAt ?? 0))[0]
       const age = now - seenAt
+      const tail = [
+        next?.part.resetsAt ? `${next.name} resets ${clock(next.part.resetsAt - now)}` : '',
+        age > staleAfter ? `as of ${clock(age)} ago` : '',
+        note,
+      ].filter(Boolean)
       return (
-        <Text key={key} size="footnote" wrap="truncate-end">
-          <Text color={hue} bold>
-            {label}
-          </Text>
-          {items.map(({ name, part }) => (
-            <Text key={name}>
-              <Text color={MUTED}> {name} </Text>
-              {/* The colour follows what is left, whichever way the figure reads. */}
-              <Text color={TONE[toneOf(100 - part.usedPercent)]} bold>
-                {usageFigure(part.usedPercent, usageShows)}%
-              </Text>
+        <Box key={key} flexDirection="row">
+          <Box key="label" width={LIMIT_LABEL_W} flexShrink={0}>
+            <Text size="footnote" color={hue} bold wrap="truncate-end">
+              {label}
             </Text>
+          </Box>
+          {items.map(({ name, part }) => (
+            <Box key={name} width={LIMIT_CELL_W} flexShrink={0}>
+              <Text size="footnote" wrap="truncate-end">
+                <Text color={MUTED}>{name} </Text>
+                {/* The colour follows what is left, whichever way the figure reads. */}
+                <Text color={TONE[toneOf(100 - part.usedPercent)]} bold>
+                  {usageFigure(part.usedPercent, usageShows)}%
+                </Text>
+              </Text>
+            </Box>
           ))}
-          <Text color={MUTED}>
-            {next?.part.resetsAt ? ` · ${next.name} resets ${clock(next.part.resetsAt - now)}` : ''}
-            {age > staleAfter ? ` · as of ${clock(age)} ago` : ''}
-            {note ? ` · ${note}` : ''}
-          </Text>
-        </Text>
+          {tail.length ? (
+            <Box key="tail" flexShrink={1}>
+              <Text size="footnote" color={MUTED} wrap="truncate-end">
+                {`· ${tail.join(' · ')}`}
+              </Text>
+            </Box>
+          ) : null}
+        </Box>
       )
     }
     const codexLine = codexUse
@@ -1177,16 +1192,14 @@ export const register: Register = (on, options) => {
           STALE_LIMITS_MS,
         )
       : null
-    // Agy has several model groups; each shows its tightest window (`gemini 99% week`).
+    // Agy reports several model groups; only Gemini's windows show, in Codex's 5h-then-7D order.
+    const agyGroup = agyUse ? (agyUse.groups.find(group => /gemini/i.test(group.name)) ?? agyUse.groups[0]) : undefined
     const agyLine = agyUse
       ? limitLine(
           'agy',
           `Agy ${usageShows}`,
           KIND_HUE.agy,
-          agyUse.groups.map(group => {
-            const part = [...group.windows].sort((a, b) => b.usedPercent - a.usedPercent)[0] as Limit
-            return { name: `${group.name} ${windowName(part.windowMinutes)}`, part }
-          }),
+          (agyGroup?.windows ?? []).map(part => ({ name: windowName(part.windowMinutes), part })),
           agyUse.seenAt,
           // Asked every 5 minutes: older figures, or a failed ask, say so beside them.
           AGY_EVERY_MS * 3,

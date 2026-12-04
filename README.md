@@ -55,6 +55,8 @@ Any background shell task appears here, so this pane and the session's backgroun
 - Titles and summaries are shown and shared with paths (quoted ones whole), file names, emails, bearer tokens and secret-named `KEY=value` or `--token value` arguments replaced by `…`; a project in a home folder is shared as `home`. Redaction is pattern-based, so an unusual secret can still pass, and the model and effort are redacted too; a Bash run is titled by its description, not its command. The full command stays in the run's record, which only the result tool reads.
 - Codex limits come from the newest log in `~/.codex/sessions/<today or yesterday>`, read every minute; Codex writes them only while it runs, so older figures say how old they are.
 - Agy limits are asked of the agy CLI every 5 minutes with `agy --print /usage --output-format json`, which answers each model group's 5-hour and weekly windows without running a model turn or writing a conversation.
+  Only the Gemini group's windows show, 5h then 7D in the same columns as Codex's; the Claude and GPT group is left out.
+  Either line names a reset only for a window at least half used.
   The mod never reads the Antigravity login or calls Google itself: Antigravity's terms forbid using its login outside the official runtime, and allow the unmodified CLI in headless mode. If agy is missing, signed out or fails, the line says so.
 - A task stop or end delivered into a running turn is read from the engine's notification attachment; TaskStop ends its run directly; if an end is still missed, **Mark ended** closes the row by hand (it does not stop the process).
 

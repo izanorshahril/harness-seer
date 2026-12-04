@@ -767,8 +767,10 @@ test('agy limits come from the agy CLI, never from its login or Google directly'
   expect(read.some(path => path.includes('acp_token'))).toBe(false)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await ui.find({ type: 'Text', text: /gemini 7D 18%/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /claude\/gpt 5h 100%/ })).toBeDefined()
+  // Only Gemini's windows show, 5h then 7D as Codex's do; the Claude and GPT group is left out.
+  expect(await ui.find({ type: 'Text', text: /^5h 0%$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^7D 18%$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /claude|gpt|100%/ })).toBeUndefined()
   await ui.unmount()
 })
 
