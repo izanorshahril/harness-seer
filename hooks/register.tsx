@@ -1270,13 +1270,14 @@ export const register: Register = (on, options) => {
     const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : null
     const words = Object.entries(counts).map(([kind, n]) => `${kind} ${n}`).join(' · ')
     const band = (
-      <Box key="harness-seer" flexDirection="row" alignItems="center" gap={1} backgroundColor={Svg ? BG : undefined} paddingX={1}>
+      <Box key="harness-seer" flexDirection="row" alignItems="center" width="100%" gap={1} backgroundColor={Svg ? BG : undefined} paddingX={1}>
         {Svg ? (
           <Svg key="band" source={drawing.source} alt={`Running: ${words}`} width={drawing.width} height={drawing.height} />
         ) : (
-          // The words take the free width on one line, beside the button, rather than wrapping under it.
-          <Box key="band" flexGrow={1} flexShrink={1}>
-            <Text wrap="truncate-end">Running: {words}</Text>
+          // The words keep their own width on one line, beside the button: a shrinkable box let the
+          // desktop squeeze them to their narrowest word and wrap them under each other.
+          <Box key="band" flexGrow={1} flexShrink={0}>
+            <Text wrap="truncate-end">{`Running: ${words}`}</Text>
           </Box>
         )}
         <Box key="open" flexShrink={0}>
