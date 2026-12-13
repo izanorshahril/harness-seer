@@ -15,7 +15,7 @@ The code and icons are written here; none is copied from savvy-progress, and the
 
 ## Status
 
-Validation and 59 tests pass against the engine's test harness, using stubbed engine responses.
+Validation and 60 tests pass against the engine's test harness, using stubbed engine responses.
 It has not yet run in a live session, so check these first, then install it for all sessions:
 
 1. Start a session with `claude --plugin-dir ./harness-seer` from the folder that holds your clone.
@@ -58,8 +58,11 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 `run({ harness, prompt, resume: "<run id>" })` continues an ended run, so a short follow-up ("fix these compile errors") need not read the brief and the code again.
 It is a new run with its own id and row; its record names the earlier one as `resumes`.
 
-- It keeps the earlier run's folder (its worktree and branch too), access, model and effort. Only `model` and `effort` can be changed; `cwd`, `worktree` or another `access` is refused.
-- It starts with the same limits as the first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
+- It keeps the earlier run's folder (its worktree and branch too), access, model and effort. `access`, `model` and `effort` can be changed; `cwd` and `worktree` are refused.
+- With `access: "write"`, a reviewer fixes its own findings. It edits the folder it reviewed in place, which for a read run is usually your checkout, not a new worktree.
+- Keep the effort, and Agy's model, the same. Measured on both CLIs, a change of access kept the prompt cache, while a change of effort made the next call re-read the whole conversation uncached.
+- Every call re-sends the whole conversation, cached or not, so after a large review give a long fix to a new run with the findings.
+- It starts with the limits of its access, set as on a first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
 - The conversation is found by the run id in its own log, never by "most recent". When it is not certain, the call is refused and no new conversation is started.
 - It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
 - Tokens show only the follow-up's own use, not the whole conversation's.
@@ -71,6 +74,8 @@ Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a res
 | Write in its folder, read access | Access is denied | Refused: `write_file` needs a permission. From a command, on a new run: access is denied |
 | Write outside its worktree, write access | Access is denied; the same write inside worked | Refused: `write_file` needs a permission. From a command: access is denied, deletes too |
 | Leave the sandbox | Its log has the same sandbox policy for both turns, and its commands ran under the `mxc` helper | A command with BypassSandbox is refused |
+
+Access changed on resume was checked the same way on 2026-12-14: after read to write, a command wrote in the folder and was denied outside it; after write back to read, it was denied in the folder too.
 
 A question about a 670-line file, asked of `gemini-4-hydrogen-low` as a follow-up and as a new run, took 7 against 18 seconds and 2.8k against 33k tokens not served from cache.
 One about a 4-line file, asked of `gpt-6-luna` in Codex, took 10 against 47 seconds and 0.5k against 17k such tokens.

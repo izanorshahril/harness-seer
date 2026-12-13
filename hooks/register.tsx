@@ -274,19 +274,25 @@ const launchNote = (
   place: { worktree?: string; branch?: string },
   shell: string | undefined,
   project: Project = {},
-  resumes?: string,
+  earlier?: { id: string; access: Access },
 ) => {
   const lines: string[] = []
-  if (resumes) {
+  if (earlier) {
+    const limits =
+      earlier.access === access
+        ? 'with the same limits'
+        : access === 'write'
+          ? 'but you may now edit files in it, which you could not before'
+          : 'but you may no longer edit files'
     lines.push(
-      `It continues your run ${resumes} in the same folder${place.worktree ? `, the git worktree ${place.worktree} on branch ${place.branch}` : ''}, with the same limits. What you read and did there still counts, so do not start over; only read a file again before you edit it, since it may have changed.`,
+      `It continues your run ${earlier.id} in the same folder${place.worktree ? `, the git worktree ${place.worktree} on branch ${place.branch}` : ''}, ${limits}. What you read and did there still counts, so do not start over; only read a file again before you edit it, since it may have changed.`,
     )
   } else if (place.worktree) {
     lines.push(
       `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
     )
   }
-  if (project.guide && !resumes) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
+  if (project.guide && !earlier) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
   if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
   if (kind === 'codex' && access === 'write') {
     lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
@@ -306,7 +312,7 @@ type Earlier = { run: Run & { access: Access; cwd: string; logId: string }; conv
 /** The run a follow-up continues, or why it cannot: never another conversation in its place. */
 const earlierOf = async (
   $: EngineInterface,
-  input: { resume?: unknown; cwd?: unknown; worktree?: unknown; access?: unknown },
+  input: { resume?: unknown; cwd?: unknown; worktree?: unknown },
   kind: 'codex' | 'agy',
 ): Promise<Earlier | { deny: string }> => {
   const id = input.resume
@@ -320,9 +326,6 @@ const earlierOf = async (
   const run = await find()
   const conversation = conversationOf(kind, run?.logId)
   if (!run?.access || !run.cwd || !run.logId || !conversation) return { deny: `Run ${id} cannot be resumed.` }
-  if (input.access !== undefined && input.access !== run.access) {
-    return { deny: `Run ${id} had ${run.access} access and keeps it when resumed. Start a new run for other access.` }
-  }
   const has = (path: string) => $.fs.exists(path).catch(() => false)
   if (!(await has(run.cwd))) return { deny: `The folder of run ${id} is gone: ${run.cwd}. Start a new run.` }
   const home = await homeOf($)
@@ -715,7 +718,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. For a short follow-up on an ended run (fix these errors, answer this), pass resume: "<its run id>": the same conversation goes on in the same folder with the same access, so it need not read the brief and code again. For a new conversation on its changes, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. For a short follow-up on an ended run (fix these errors, answer this), pass resume: "<its run id>": the same conversation goes on in the same folder, so it need not read the brief and code again. Add access: "write" to let a reviewer fix its own small findings; it then edits the folder it reviewed in place, not a new worktree. Keep the effort (for Agy, the model too) the same: changing either makes it re-read the whole conversation uncached. For a long fix after a large review, start a new run with the findings instead: every call re-sends the conversation. For a new conversation on its changes, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -743,7 +746,7 @@ export const register: Register = (on, options) => {
           resume: {
             type: 'string',
             description:
-              'Id of an ended run of this session and harness to continue with this prompt. Keeps its folder, access, model and effort; model and effort may be overridden. Not with cwd, worktree or a different access.',
+              'Id of an ended run of this session and harness to continue with this prompt. Keeps its folder, access, model and effort unless you pass access, model or effort. Not with cwd or worktree.',
           },
         },
         required: ['harness', 'prompt'],
@@ -795,8 +798,8 @@ export const register: Register = (on, options) => {
       resume?: unknown
     }
     if (input.harness !== 'codex' && input.harness !== 'agy') return { deny: 'harness must be "codex" or "agy".' }
-    const asked = input.access ?? 'read'
-    if (asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
+    const asked = input.access
+    if (asked !== undefined && asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
     if (input.task !== undefined && asTask(input.task) === undefined) return { deny: 'task must be "review", "explore" or "code".' }
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
     const kind = input.harness
@@ -808,7 +811,8 @@ export const register: Register = (on, options) => {
     if (found && 'deny' in found) return found
     const earlier = found?.run
     const conversation = found?.conversation
-    const access: Access = earlier?.access ?? asked
+    // A review may go on as the fix: the cached conversation survives a change of access.
+    const access: Access = asked ?? earlier?.access ?? 'read'
 
     const now = await $.clock.now()
     const id = newId(kind, now)
@@ -850,7 +854,7 @@ export const register: Register = (on, options) => {
       startedAt: now,
       summary: '',
       output: '',
-      task: taskOfRun(access, asTask(input.task) ?? earlier?.task),
+      task: taskOfRun(access, asTask(input.task) ?? (earlier?.access === access ? earlier.task : undefined)),
       worktree: place.worktree,
       branch: place.branch,
       access,
@@ -862,7 +866,7 @@ export const register: Register = (on, options) => {
       throw err
     })
 
-    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier?.id) + prompt
+    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier) + prompt
     const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {

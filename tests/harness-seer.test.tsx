@@ -1146,7 +1146,35 @@ test('a follow-up continues the conversation with the same folder, access and li
   }
 })
 
-test('a follow-up that would change the folder, the access or the conversation is refused', async ($, on) => {
+test('a follow-up can take other access, with the limits of that access', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const harness of ['codex', 'agy'] as const) {
+    for (const [from, to] of [['read', 'write'], ['write', 'read']] as const) {
+      const call = { tool: 'mcp__harness-seer__run', harness } as const
+      const ends = host.notices.length + 1
+      const first = JSON.parse(String((await $.tool.call({ ...call, prompt: 'go', access: from, cwd: 'D:/r/app' })).result))
+      await settle(() => host.notices.length >= ends)
+      const trees = host.gitCalls.filter(argv => argv[1] === 'worktree').length
+      const second = JSON.parse(String((await $.tool.call({ ...call, prompt: 'fix it', resume: first.id, access: to })).result))
+      await settle(() => host.notices.length > ends)
+      const [before, after] = host.seen.slice(-2) as [Spawned, Spawned]
+      const limit = harness === 'codex' ? (to === 'write' ? 'workspace-write' : 'read-only') : to === 'write' ? 'accept-edits' : 'plan'
+      expect(after.argv[3 - Number(harness === 'agy')]).toBe(limit)
+      expect(after.argv).toContain(harness === 'codex' ? 'windows.sandbox="mxc"' : '--sandbox')
+      expect(after.argv).toContain(harness === 'codex' ? 'resume' : '--conversation')
+      // In place: the folder the first run had, and no worktree of its own.
+      expect(after.cwd).toBe(before.cwd)
+      expect(host.gitCalls.filter(argv => argv[1] === 'worktree').length).toBe(trees)
+      const brief = after.input ?? after.argv.at(-1) ?? ''
+      expect(brief).toContain(to === 'write' ? 'you may now edit files' : 'you may no longer edit files')
+      const row = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: second.id })).result)) as Run
+      expect([row.access, row.task, row.resumes]).toEqual([to, to === 'write' ? 'code' : 'review', first.id])
+    }
+  }
+})
+
+test('a follow-up that would change the folder or the conversation is refused', async ($, on) => {
   const host = resumeHost(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const call = { tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'x' } as const
@@ -1154,7 +1182,7 @@ test('a follow-up that would change the folder, the access or the conversation i
   await settle(() => host.notices.length > 0)
   expect((await $.tool.call({ ...call, resume: id, cwd: 'D:/r/app' })).deny).toContain('leave out cwd')
   expect((await $.tool.call({ ...call, resume: id, worktree: false })).deny).toContain('leave out cwd')
-  expect((await $.tool.call({ ...call, resume: id, access: 'write' })).deny).toContain('had read access')
+  expect((await $.tool.call({ ...call, resume: id, access: 'all' })).deny).toContain('must be "read" or "write"')
   expect((await $.tool.call({ ...call, resume: '' })).deny).toContain('must be the id')
   expect((await $.tool.call({ ...call, resume: 'nope' })).deny).toContain('No run')
   host.gone.add('D:/r/app')
