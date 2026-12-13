@@ -76,9 +76,17 @@ test('finds a harness behind paths and wrappers, not in plain words', () => {
     "powershell -Command 'agy --print hi'",
     'S="/c/x/agy-collect" && cd "$S" && date -u +%FT%TZ > run-start.txt && env -u GROQ_API_KEY -u OPENAI_API_KEY agy --print "hi"',
     'env FOO=1 -i codex exec hi',
+    'codex exec "explain what --help prints"',
+    'codex exec -m x - < brief.md; codex --help',
+    'agy --model m --print hi',
   ]) expect(harnessOf(command)).toBeDefined()
   for (const command of [
     'codex --version',
+    'codex exec --help | head',
+    'codex exec resume --help',
+    'agy conversations list --help 2>&1 | head',
+    'agy models | head',
+    'agy -h',
     'git commit -m "Apply the codex exec review"',
     'grep codex exec file.txt',
     'Get-Process codex -ErrorAction SilentlyContinue',

@@ -20,9 +20,12 @@ const DIRS = String.raw`(?:[\w.:~$-]*[\\/])*`
 // A quoted path may hold spaces after its first part ("C:/Program Files/..."), and must close right after the name.
 const quotedPath = (q: string) => String.raw`${q}(?:[^${q}\\/\s]*(?:[\\/][^${q}\\/\n]*)*[\\/])?${NAME}${q}`
 const PROGRAM = `(?:${quotedPath('"')}|${quotedPath("'")}|["']?${DIRS}${NAME}["']?)`
+// Asking for help or a version, or a subcommand that starts no agent, is not a run: `codex exec resume --help`,
+// `agy models`. Only bare words before a quote or separator count, so a prompt that mentions --help is still a run.
+const AFTER = String.raw`\s+(?![^"'\`;|&)\n]*(?<!\S)(?:--(?:version|help)|-[hV])(?![\w-]))(?!(?:help|models?|conversations|usage|login|logout|update|mcp|plugins?)(?![\w-]))\S`
 const SHELL_CALL = new RegExp(
   // Blanks after a command position are spaces or tabs only, so a run of newlines is not rescanned from each one.
-  String.raw`(?:^|[;|(\n{]|&&)[ \t]*(?:&[ \t]*)?` + WRAPPER + PROGRAM + String.raw`\s+(?!--?(?:version|help|h)\b)\S`,
+  String.raw`(?:^|[;|(\n{]|&&)[ \t]*(?:&[ \t]*)?` + WRAPPER + PROGRAM + AFTER,
   'i',
 )
 const SCRIPT_FILE = /\.(?:py|ps1|sh|ts|mjs|js)$/i
