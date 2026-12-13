@@ -20,9 +20,15 @@ const DIRS = String.raw`(?:[\w.:~$-]*[\\/])*`
 // A quoted path may hold spaces after its first part ("C:/Program Files/..."), and must close right after the name.
 const quotedPath = (q: string) => String.raw`${q}(?:[^${q}\\/\s]*(?:[\\/][^${q}\\/\n]*)*[\\/])?${NAME}${q}`
 const PROGRAM = `(?:${quotedPath('"')}|${quotedPath("'")}|["']?${DIRS}${NAME}["']?)`
+// Every subcommand of codex 0.177 and agy 1.5 but those that start an agent: codex's exec, e, review, resume and fork.
+const NO_AGENT = [
+  'help|login|logout|update|mcp|plugins?|agents?|remote-control|completion|install|doctor|changelog|usage',
+  'models?|features|debug|conversations|archive|unarchive|delete|queue|migrate-rollouts|migrate-nfs-db',
+  'app|app-server|exec-server|sandbox|acp|mic-serve',
+].join('|')
 // Asking for help or a version, or a subcommand that starts no agent, is not a run: `codex exec resume --help`,
 // `agy models`. Only bare words before a quote or separator count, so a prompt that mentions --help is still a run.
-const AFTER = String.raw`\s+(?![^"'\`;|&)\n]*(?<!\S)(?:--(?:version|help)|-[hV])(?![\w-]))(?!(?:help|models?|conversations|usage|login|logout|update|mcp|plugins?)(?![\w-]))\S`
+const AFTER = String.raw`\s+(?![^"'\`;|&)\n]*(?<!\S)(?:--(?:version|help)|-[hV])(?![\w-]))(?!(?:${NO_AGENT})(?![\w-]))\S`
 const SHELL_CALL = new RegExp(
   // Blanks after a command position are spaces or tabs only, so a run of newlines is not rescanned from each one.
   String.raw`(?:^|[;|(\n{]|&&)[ \t]*(?:&[ \t]*)?` + WRAPPER + PROGRAM + AFTER,
