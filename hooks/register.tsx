@@ -27,6 +27,7 @@ import {
   hasReferences,
   hostPath,
   isQuiet,
+  markReloaded,
   logFitsRun,
   lookOf,
   nextLook,
@@ -568,13 +569,8 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     // A reload loses the children of the previous copy; background tasks, subagents and terminal tabs outlive it.
-    await update($, runs, list =>
-      list.map(run =>
-        run.state === 'running' && !stops.has(run.id) && !run.taskId && !run.agentId && run.source !== 'terminal'
-          ? { ...run, state: 'lost' as RunState, summary: run.summary || 'Reloaded while running.' }
-          : run,
-      ),
-    )
+    const now = await $.clock.now()
+    await update($, runs, list => markReloaded(list, id => stops.has(id), now))
     await $.command.register({ name: 'runs', description: 'Show Codex, Agy, subagent and background runs in a pane' })
     await $.tool.register({
       name: 'run',

@@ -25,6 +25,7 @@ import {
   asSharedSession,
   expandVars,
   freshOthers,
+  markReloaded,
   projectName,
   harnessInScript,
   harnessOf,
@@ -913,4 +914,24 @@ test('a terminal run outlives a reload; the tab list ends it', async ($, on) => 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   const listed = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)) as Run[]
   expect(listed.find(run => run.title === 'Agy tab')?.state).toBe('running')
+})
+
+test('a reload ends orphaned runs with an end time and stops clocks left running', () => {
+  const at = 1_760_000_000_000
+  const base = { kind: 'codex', source: 'tool', model: 'm', effort: 'e', summary: '', startedAt: at - 60_000 } as const
+  const list: Run[] = [
+    { ...base, id: 'orphan', title: 'a', state: 'running' },
+    { ...base, id: 'alive', title: 'b', state: 'running' },
+    { ...base, id: 'task', title: 'c', state: 'running', taskId: 't1' },
+    { ...base, id: 'old-lost', title: 'd', state: 'lost' },
+    { ...base, id: 'ended', title: 'e', state: 'done', endedAt: at - 1_000 },
+  ]
+  const out = markReloaded(list, id => id === 'alive', at)
+  const by = (id: string) => out.find(run => run.id === id)
+  expect(by('orphan')?.state).toBe('lost')
+  expect(by('orphan')?.endedAt).toBe(at)
+  expect(by('alive')?.state).toBe('running')
+  expect(by('task')?.endedAt).toBe(undefined)
+  expect(by('old-lost')?.endedAt).toBe(at)
+  expect(by('ended')?.endedAt).toBe(at - 1_000)
 })

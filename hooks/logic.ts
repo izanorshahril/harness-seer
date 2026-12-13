@@ -339,6 +339,19 @@ export const terminalTabs = (text: string): Map<string, boolean | null> | undefi
 /** A tab is only judged once its command has had time to start, so a slow shell is not read as finished. */
 export const TAB_GRACE_MS = 15_000
 
+/**
+ * After a reload: runs whose child died with the old copy end as lost, and every ended run gets an
+ * end time, so its clock stops. Background tasks, subagents and terminal tabs outlive a reload.
+ */
+export const markReloaded = (list: readonly Run[], alive: (id: string) => boolean, now: number): Run[] =>
+  list.map(run => {
+    if (run.state === 'running') {
+      if (alive(run.id) || run.taskId || run.agentId || run.source === 'terminal') return run
+      return { ...run, state: 'lost', endedAt: now, summary: run.summary || 'Reloaded while running.' }
+    }
+    return run.endedAt === undefined ? { ...run, endedAt: now } : run
+  })
+
 /** Ends terminal runs whose tab closed or went back to its prompt. */
 export const applyTabs = (list: readonly Run[], tabs: ReadonlyMap<string, boolean | null>, now: number): Run[] =>
   list.map(run => {
