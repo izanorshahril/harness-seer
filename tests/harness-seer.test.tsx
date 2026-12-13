@@ -402,6 +402,16 @@ test('the run tool picks sandbox flags by access', async ($, on) => {
   expect(seen[1]?.slice(0, 4)).toEqual(['codex', 'exec', '-s', 'workspace-write'])
   expect(seen[2]?.slice(0, 4)).toEqual(['agy', '--mode', 'plan', '--sandbox'])
   expect(seen[3]?.slice(0, 4)).toEqual(['agy', '--mode', 'accept-edits', '--sandbox'])
+  // Agy's saved settings may let it leave the sandbox; every run overrides them, saved grants included.
+  for (const argv of seen.slice(2)) {
+    const settings = JSON.parse(argv[argv.indexOf('--settings') + 1] ?? '{}')
+    expect(settings.toolPermission).toBe('proceed-in-sandbox')
+    expect(settings.enableTerminalSandbox).toBe(true)
+    expect(settings.allowNonWorkspaceAccess).toBe(false)
+    expect((settings.permissions.allow as string[]).every(rule => rule.startsWith('read_file('))).toBe(true)
+  }
+  // Only Windows has the MXC sandbox.
+  expect(seen[0]?.join(' ')).not.toContain('windows.sandbox')
 })
 
 // A Windows host whose Store pwsh sits in WindowsApps, and a repository at D:/r/app opened in its sub folder.
@@ -419,6 +429,10 @@ const windowsRepo = (on: Parameters<Parameters<typeof test>[1]>[1], gitCalls: st
     if (argv[0] === 'where.exe') return pwsh ? ok(pwsh) : { value: { exitCode: 1, stdout: '', stderr: '' } }
     if (argv[0] === 'agy') return { value: { exitCode: 1, stdout: '', stderr: '' } }
     gitCalls.push(argv)
+    if (argv.includes('--git-common-dir')) {
+      const cwd = (e as { init?: { cwd?: string } }).init?.cwd ?? ''
+      return ok(`${cwd.includes('/worktrees/') ? cwd.replace(/\/sub$/, '') : 'D:/r/app'}\nD:/r/app/.git\n`)
+    }
     if (argv.includes('--show-toplevel')) return ok('D:/r/app\n')
     if (argv.includes('--show-prefix')) return ok('sub/\n')
     if (argv[1] === 'worktree') return addFails ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: HEAD is not a commit' } } : ok('')
@@ -433,6 +447,8 @@ test('a write run gets its own worktree, and Codex a PATH without WindowsApps', 
   const gitCalls: string[][] = []
   // Only the Store's pwsh is on PATH, so Codex falls back to Windows PowerShell.
   windowsRepo(on, gitCalls, false, 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe\r\n')
+  // The main checkout has a git-ignored AGENTS.md, so the new worktree lacks it.
+  on('fs.exists', (_, e) => ({ value: /^D:.r.app.AGENTS\.md$/.test((e as { path: string }).path) }))
   const seen: Spawned[] = []
   on('process.spawn', async function* (_, e) {
     seen.push(e as unknown as Spawned)
@@ -449,6 +465,8 @@ test('a write run gets its own worktree, and Codex a PATH without WindowsApps', 
   expect(gitCalls.find(argv => argv[1] === 'worktree')).toEqual(['git', 'worktree', 'add', '-b', started.branch, started.worktree, 'HEAD'])
   const child = seen[0]
   expect(child?.argv.slice(0, 5)).toEqual(['C:\\bin\\codex.exe', 'exec', '-s', 'workspace-write', '--skip-git-repo-check'])
+  expect(child?.argv).toContain('windows.sandbox="mxc"')
+  expect(child?.input).toContain('read D:/r/app/AGENTS.md first')
   expect(child?.cwd).toBe(`${started.worktree}/sub`)
   expect(child?.env?.PATH).toBe('C:\\bin;C:\\x')
   expect(child?.env?.Path).toBe('C:\\bin;C:\\x')
@@ -492,10 +510,14 @@ test('a write run can stay in place, and a read run never gets a worktree', asyn
   const bad = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'x', access: 'write', worktree: 'yes' })
   for (let i = 0; i < 40 && seen.length < 2; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
   expect(bad.deny).toContain('worktree must be true or false')
-  expect(gitCalls).toEqual([])
+  expect(gitCalls.some(argv => argv[1] === 'worktree')).toBe(false)
   expect(seen.map(one => one.cwd)).toEqual(['D:/r/app', 'D:/r/app'])
   expect(seen[0]?.env).toBeUndefined()
-  expect(seen[0]?.argv.at(-1)).toBe('fix')
+  expect(seen[0]?.argv.at(-1)?.endsWith('fix')).toBe(true)
+  expect(seen[0]?.argv.at(-1)).toContain('Never set BypassSandbox')
+  const settings = JSON.parse(seen[0]?.argv[seen[0].argv.indexOf('--settings') + 1] ?? '{}')
+  expect(settings.permissions.allow).toEqual(['read_file(D:/r/app)', 'read_file(C:/u/.agents/skills)'])
+  expect(seen[1]?.argv).toContain('windows.sandbox="mxc"')
   expect(seen[1]?.input).not.toContain('git commit')
 })
 

@@ -96,6 +96,19 @@ const rememberEarly = (ends: readonly TaskEnd[]) => {
 
 type Access = 'read' | 'write'
 
+// For this run only; the CLI's saved settings, which the user's own sessions use, stay as they are.
+// Commands run only inside Agy's sandbox: with "always-proceed" saved, the model could leave it by
+// setting BypassSandbox itself. The allow list replaces the saved one, whose command grants would
+// also run outside the sandbox. Anything else is refused, since a headless run cannot ask.
+const agySettings = (reads: readonly string[]) =>
+  JSON.stringify({
+    agentMode: '',
+    enableTerminalSandbox: true,
+    toolPermission: 'proceed-in-sandbox',
+    allowNonWorkspaceAccess: false,
+    permissions: { allow: reads.map(path => `read_file(${path})`) },
+  })
+
 // Write access lets the agent edit files in its working directory and no further:
 // Codex's workspace-write sandbox, Agy's accept-edits mode with its terminal sandbox kept on.
 const argvFor = (
@@ -105,20 +118,27 @@ const argvFor = (
   prompt: string,
   access: Access = 'read',
   exe = kind,
+  windows = false,
+  reads: readonly string[] = [],
 ): { argv: string[]; input?: string } => {
   if (kind === 'codex') {
     // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
     const argv = [exe, 'exec', '-s', access === 'write' ? 'workspace-write' : 'read-only', '--skip-git-repo-check']
+    // The older Windows sandbox lets even a read-only run delete files in the home folder, and breaks
+    // PowerShell 7 pipes. Named outright, so a PC without MXC refuses commands instead of falling back.
+    if (windows) argv.push('-c', 'windows.sandbox="mxc"')
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
     // The prompt goes in on stdin so long briefs do not hit argv limits.
     return { argv: [...argv, '-'], input: prompt }
   }
-  const argv = ['agy', '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--output-format', 'text']
+  const argv = ['agy', '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--settings', agySettings(reads), '--output-format', 'text']
   if (model) argv.push('--model', model)
   if (effort) argv.push('--effort', effort)
   return { argv: [...argv, '--print', prompt] }
 }
+
+const onWindows = async ($: EngineInterface) => (await $.env.get('OS').catch(() => undefined)) === 'Windows_NT'
 
 const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
 
@@ -130,7 +150,7 @@ const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
 const WINDOWS_POWERSHELL = 'Windows PowerShell 5.1; pwsh is not available to you'
 const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Record<string, string>; shell?: string }> => {
   try {
-    if ((await $.env.get('OS')) !== 'Windows_NT') return { exe: 'codex' }
+    if (!(await onWindows($))) return { exe: 'codex' }
     const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
     if (!path) return { exe: 'codex', shell: WINDOWS_POWERSHELL }
     const found = await $.process.run(['where.exe', 'codex'], { timeoutMs: 10_000 }).catch(() => undefined)
@@ -180,19 +200,51 @@ const placeRun = async ($: EngineInterface, id: string, cwd: string | undefined)
   return { cwd: prefix ? `${worktree}/${prefix}` : worktree, worktree, branch }
 }
 
+type Project = { main?: string; guide?: string }
+
+/** The main checkout behind cwd, and its agent instructions when cwd's own worktree lacks them (they may be git-ignored). */
+const projectOf = async ($: EngineInterface, cwd: string | undefined): Promise<Project> => {
+  const dirs = await git($, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], cwd)
+  if (!dirs || dirs.exitCode !== 0) return {}
+  const [top = '', common = ''] = dirs.stdout.split(/\r?\n/).map(line => line.trim())
+  if (!/[\\/]\.git$/.test(common)) return {}
+  const main = common.replace(/[\\/]\.git$/, '')
+  if (main === top) return { main }
+  const has = (path: string) => $.fs.exists(path).catch(() => false)
+  for (const name of ['AGENTS.md', 'CLAUDE.md']) {
+    if (await has(`${top}/${name}`)) return { main }
+    if (await has(`${main}/${name}`)) return { main, guide: `${main}/${name}` }
+  }
+  return { main }
+}
+
 /** What the agent is told about where it runs, so it does not spend turns finding out. */
-const launchNote = (kind: 'codex' | 'agy', access: Access, place: { worktree?: string; branch?: string }, shell: string | undefined) => {
+const launchNote = (
+  kind: 'codex' | 'agy',
+  access: Access,
+  place: { worktree?: string; branch?: string },
+  shell: string | undefined,
+  project: Project = {},
+) => {
   const lines: string[] = []
   if (place.worktree) {
     lines.push(
       `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
     )
   }
+  if (project.guide) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
   if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
   if (kind === 'codex' && access === 'write') {
     lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
   }
-  return lines.length ? `Launcher note: ${lines.join(' ')}\n\n` : ''
+  if (kind === 'agy') {
+    lines.push(
+      `Never set BypassSandbox, and do not open files outside your folder, the temp folder${project.main ? `, ${project.main} (read only)` : ''} or the paths in this brief: one refused action ends this run with no answer.`,
+    )
+    if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
+  }
+  lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
+  return `Launcher note: ${lines.join(' ')}\n\n`
 }
 
 const newId = (kind: Kind, now: number) => {
@@ -576,7 +628,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. To continue a run in a later round, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. To continue a run in a later round, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -668,6 +720,11 @@ export const register: Register = (on, options) => {
     const place = access === 'write' && input.worktree !== false ? await placeRun($, id, input.cwd) : { cwd: input.cwd }
     if ('deny' in place) return { deny: place.deny }
     const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy' }
+    const project = await projectOf($, place.cwd)
+    const home = await homeOf($).catch(() => undefined)
+    const reads = [project.main, home && `${home}/.agents/skills`]
+      .filter((path): path is string => !!path)
+      .map(path => path.replace(/\\/g, '/'))
     await startRun($, setting, {
       id,
       kind,
@@ -684,8 +741,8 @@ export const register: Register = (on, options) => {
       branch: place.branch,
     })
 
-    const brief = launchNote(kind, access, place, launch.shell) + prompt
-    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe)
+    const brief = launchNote(kind, access, place, launch.shell, project) + prompt
+    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, await onWindows($), reads)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
