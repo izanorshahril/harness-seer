@@ -505,6 +505,39 @@ test('Codex gets PowerShell 7 when a folder it keeps on PATH has pwsh', async ($
   expect(seen[0]?.input).not.toContain('Windows PowerShell 5.1')
 })
 
+test('Agy starts without the profile folders that hold a pwsh its sandbox cannot read', async ($, on) => {
+  stubEngine(on)
+  const system = 'C:\\Program Files\\PowerShell\\7'
+  const vars: Record<string, string> = { OS: 'Windows_NT', USERPROFILE: 'C:\\Users\\u', PATH: `C:\\bin;C:\\Users\\U\\tools\\pwsh\;${system};C:\\Users\\u\\agy\\bin;C:\\Users\\u2\\x` }
+  let pwsh = ''
+  on('env.get', (_, e) => ({ value: vars[(e as { name: string }).name] }))
+  on('process.run', (_, e) => {
+    const argv = (e as { argv: string[] }).argv
+    const stdout = argv[1] === 'pwsh' ? pwsh : argv[0] === 'where.exe' && argv[1] === 'agy' ? 'C:\\Users\\u\\agy\\bin\\agy.exe\r\n' : ''
+    return { value: { exitCode: stdout ? 0 : 1, stdout, stderr: '' } }
+  })
+  const seen: Spawned[] = []
+  on('process.spawn', async function* (_, e) {
+    seen.push(e as unknown as Spawned)
+    throw new Error('stop')
+  })
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const call = { tool: 'mcp__harness-seer__run', harness: 'agy', prompt: 'x', cwd: 'D:/x' } as const
+  // Only a pwsh in this user's own profile is hidden: not one in Program Files, nor in a folder that merely starts alike.
+  pwsh = `C:\\Users\\u\\tools\\pwsh\\pwsh.exe\r\n${system}\\pwsh.exe\r\nC:\\Users\\u2\\x\\pwsh.exe\r\n`
+  await $.tool.call(call)
+  // With none in the profile, Agy keeps the environment it had.
+  pwsh = `${system}\\pwsh.exe\r\n`
+  await $.tool.call(call)
+  for (let i = 0; i < 40 && seen.length < 2; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  expect(seen[0]?.argv.slice(0, 4)).toEqual(['C:\\Users\\u\\agy\\bin\\agy.exe', '--mode', 'plan', '--sandbox'])
+  expect(seen[0]?.env?.PATH).toBe(`C:\\bin;${system};C:\\Users\\u\\agy\\bin;C:\\Users\\u2\\x`)
+  expect(seen[0]?.env?.Path).toBe(seen[0]?.env?.PATH)
+  expect([seen[1]?.argv[0], seen[1]?.env]).toEqual(['agy', undefined])
+})
+
 test('a write run can stay in place, and a read run never gets a worktree', async ($, on) => {
   stubEngine(on)
   const gitCalls: string[][] = []

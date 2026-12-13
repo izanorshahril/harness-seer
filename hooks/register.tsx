@@ -141,7 +141,7 @@ const argvFor = (
     // The prompt goes in on stdin so long briefs do not hit argv limits.
     return { argv: [...argv, '-'], input: prompt }
   }
-  const argv = ['agy', '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--settings', agySettings(reads), '--output-format', 'text']
+  const argv = [exe, '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--settings', agySettings(reads), '--output-format', 'text']
   if (model) argv.push('--model', model)
   if (effort) argv.push('--effort', effort)
   if (conversation) argv.push('--conversation', conversation)
@@ -159,33 +159,64 @@ const onWindows = async ($: EngineInterface) => (await $.env.get('OS').catch(() 
 
 const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
 
+type Launch = { exe: string; env?: Record<string, string>; shell?: string }
+
+/** Every place a program is found on PATH, in order, as Windows looks it up. */
+const whereIs = async ($: EngineInterface, name: string): Promise<string[]> => {
+  const found = await $.process.run(['where.exe', name], { timeoutMs: 10_000 }).catch(() => undefined)
+  if (found?.exitCode !== 0) return []
+  return found.stdout
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+}
+const exeOf = (found: readonly string[], name: string) => found.find(line => /\.exe$/i.test(line)) ?? name
+
+// Agy runs its commands with the first pwsh on PATH, but its Windows sandbox cannot read the user's
+// profile: with a pwsh there (a portable one, or the Store's alias) every command fails with "Failed to
+// resolve full path of the current executable". Without those folders on PATH, Agy uses a pwsh outside
+// the profile, else Windows PowerShell. agy itself is found on the full PATH first.
+const agyLaunch = async ($: EngineInterface): Promise<Launch> => {
+  try {
+    if (!(await onWindows($))) return { exe: 'agy' }
+    const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
+    const home = await homeOf($)
+    if (!path || !home) return { exe: 'agy' }
+    const plain = (folder: string) => folder.replace(/^"|"$/g, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    const profile = `${plain(home)}\\`
+    const hidden = new Set(
+      (await whereIs($, 'pwsh')).map(file => plain(file.replace(/[\\/][^\\/]*$/, ''))).filter(folder => `${folder}\\`.startsWith(profile)),
+    )
+    if (hidden.size === 0) return { exe: 'agy' }
+    const kept = path
+      .split(';')
+      .filter(folder => folder && !hidden.has(plain(folder)))
+      .join(';')
+    // Both spellings, so whichever the host's environment uses is replaced, not doubled.
+    return { exe: exeOf(await whereIs($, 'agy'), 'agy'), env: { PATH: kept, Path: kept } }
+  } catch {
+    return { exe: 'agy' }
+  }
+}
+
 // Codex's Windows sandbox runs commands under a restricted token, which cannot start an app
 // execution alias such as the Microsoft Store's pwsh.exe in WindowsApps: every shell command
 // then fails with CreateProcessAsUserW error 5. Without those folders on PATH, Codex's shell is
 // PowerShell 7 if a folder left on PATH has pwsh.exe, else Windows PowerShell 5.1. codex itself is
 // found on the full PATH first, in case it lives there.
 const WINDOWS_POWERSHELL = 'Windows PowerShell 5.1; pwsh is not available to you'
-const codexLaunch = async ($: EngineInterface): Promise<{ exe: string; env?: Record<string, string>; shell?: string }> => {
+const codexLaunch = async ($: EngineInterface): Promise<Launch> => {
   try {
     if (!(await onWindows($))) return { exe: 'codex' }
     const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
     if (!path) return { exe: 'codex', shell: WINDOWS_POWERSHELL }
-    const found = await $.process.run(['where.exe', 'codex'], { timeoutMs: 10_000 }).catch(() => undefined)
-    const exe =
-      found?.exitCode === 0
-        ? found.stdout
-            .split(/\r?\n/)
-            .map(line => line.trim())
-            .find(line => /\.exe$/i.test(line)) ?? 'codex'
-        : 'codex'
+    const exe = exeOf(await whereIs($, 'codex'), 'codex')
     const kept = path
       .split(';')
       .filter(dir => dir && !WINDOWS_APPS.test(dir))
       .join(';')
     // Only matches outside WindowsApps count: those are the folders kept on PATH, so Codex can reach them.
-    const pwsh = await $.process.run(['where.exe', 'pwsh'], { timeoutMs: 10_000 }).catch(() => undefined)
-    const usable =
-      pwsh?.exitCode === 0 && pwsh.stdout.split(/\r?\n/).some(line => line.trim() !== '' && !WINDOWS_APPS.test(line))
+    const usable = (await whereIs($, 'pwsh')).some(line => !WINDOWS_APPS.test(line))
     // Both spellings, so whichever the host's environment uses is replaced, not doubled.
     return { exe, env: { PATH: kept, Path: kept }, shell: usable ? 'PowerShell 7 (pwsh)' : WINDOWS_POWERSHELL }
   } catch {
@@ -793,7 +824,7 @@ export const register: Register = (on, options) => {
         : { cwd: input.cwd }
     if ('deny' in place) return { deny: place.deny }
     const cwd = await absolute($, place.cwd)
-    const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy' }
+    const launch = await (kind === 'codex' ? codexLaunch($) : agyLaunch($))
     const project = await projectOf($, place.cwd)
     const home = await homeOf($).catch(() => undefined)
     const reads = [project.main, home && `${home}/.agents/skills`]

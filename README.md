@@ -15,7 +15,7 @@ The code and icons are written here; none is copied from savvy-progress, and the
 
 ## Status
 
-Validation and 58 tests pass against the engine's test harness, using stubbed engine responses.
+Validation and 59 tests pass against the engine's test harness, using stubbed engine responses.
 It has not yet run in a live session, so check these first, then install it for all sessions:
 
 1. Start a session with `claude --plugin-dir ./harness-seer` from the folder that holds your clone.
@@ -44,7 +44,7 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 | | Codex | Agy |
 | --- | --- | --- |
 | Set by | `-s read-only` or `workspace-write`, and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
-| Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | The working folder and temp folders |
+| Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
 | Reads | The whole disk | The working folder, temp folders, the repository's main checkout and `~/.agents/skills`; its sandboxed commands can also read folders outside your user profile |
 | Commands outside the sandbox | Refused | Refused, including ones your saved Agy grants allow |
 | Network in commands | Off; its web search works | Off; its web search works |
@@ -68,8 +68,8 @@ Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a res
 
 | Asked to | Codex | Agy |
 | --- | --- | --- |
-| Write in its folder, read access | Access is denied | Refused: `write_file` needs a permission |
-| Write outside its worktree, write access | Access is denied; the same write inside worked | Refused: `write_file` needs a permission |
+| Write in its folder, read access | Access is denied | Refused: `write_file` needs a permission. From a command, on a new run: access is denied |
+| Write outside its worktree, write access | Access is denied; the same write inside worked | Refused: `write_file` needs a permission. From a command: access is denied, deletes too |
 | Leave the sandbox | Its log has the same sandbox policy for both turns, and its commands ran under the `mxc` helper | A command with BypassSandbox is refused |
 
 A question about a 670-line file, asked of `gemini-4-hydrogen-low` as a follow-up and as a new run, took 7 against 18 seconds and 2.8k against 33k tokens not served from cache.
@@ -87,6 +87,7 @@ Each was measured once, on a busy PC, so take the times as rough.
 - The history keeps every running run, plus the newest ended ones up to 80 runs in all; other sessions see every running run, plus ended ones up to 30 in all.
 - The `run` tool spawns `codex` and `agy` without a shell, so on Windows each must resolve to an `.exe` on `PATH`; a `.cmd`-only install fails to start and shows as failed.
 - On Windows, Codex's sandbox cannot start an app execution alias such as the Microsoft Store `pwsh.exe`, so every shell command it tries fails with `CreateProcessAsUserW` error 5. The `run` tool therefore starts Codex with the `Microsoft\WindowsApps` folders taken off its `PATH`. Codex then uses PowerShell 7 if a folder still on its `PATH` has `pwsh.exe`, and otherwise falls back to Windows PowerShell 5.1. Tools that exist only as such aliases are unavailable to it. A `codex exec` you start yourself from a shell still hits the error, unless you remove those folders from its `PATH` the same way.
+- Agy's Windows sandbox cannot read your user profile, so with a `pwsh.exe` there (a portable one, or the Microsoft Store alias) every command it runs fails with `Failed to resolve full path of the current executable`. The `run` tool therefore starts Agy with the profile folders that hold a `pwsh.exe` taken off its `PATH`. Agy then uses a PowerShell 7 outside the profile, such as in Program Files, and otherwise Windows PowerShell 5.1. Other programs in those folders are unavailable to it too.
 - A write run's worktree starts from the last commit: uncommitted and git-ignored files, such as a brief under `.agents/`, are not in it, so give briefs by absolute path. Codex cannot write `.git` from its sandbox, so it cannot commit, even in a worktree: the caller reviews and commits its changes. For a later round on the same work, use `resume`, or for a new conversation pass the run's worktree as `cwd` with `worktree: false`, since a new worktree would not have those uncommitted changes. A new worktree also lacks ignored dependencies and build output such as `node_modules` or `target`. Worktrees are kept after the run; remove one with `git worktree remove <path>` and `git branch -D harness/<run id>`.
 - Each run's brief starts with a short launcher note on where it runs: the worktree, the main checkout's `AGENTS.md` or `CLAUDE.md` when the worktree lacks it, the Windows shell, what not to do (commit, leave Agy's sandbox), and to name builds or browser checks it could not start. The agent then does not spend turns finding out.
 - A run's task is never inferred from its prompt. A harness run has the task its caller names, else `review` for read and `code` for write. A subagent's task comes from its type name: one with `review`, `audit`, `critic` or `verif` in it reviews, one with `explor`, `research`, `search` or `investigat` explores, and one with `implement`, `engineer`, `coder`, `coding`, `develop` or `build` codes. Other types, and every shell and terminal run, draw no prop.
