@@ -45,7 +45,7 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 | --- | --- | --- |
 | Set by | `-s read-only` or `workspace-write`, and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
 | Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
-| Reads | The whole disk | The working folder, temp folders, the repository's main checkout and `~/.agents/skills`; its sandboxed commands can also read folders outside your user profile |
+| Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands can also read folders outside your user profile |
 | Commands outside the sandbox | Refused | Refused, including ones your saved Agy grants allow |
 | Network in commands | Off; its web search works | Off; its web search works |
 

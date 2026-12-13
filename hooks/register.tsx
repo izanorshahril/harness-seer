@@ -102,6 +102,10 @@ const rememberEarly = (ends: readonly TaskEnd[]) => {
 
 type Access = 'read' | 'write'
 
+// Where Agy finds the skills it offers its model, under the home folder; its built-in ones need no grant.
+// A skill it cannot open would end the run. Named one by one, since ~/.gemini also holds its login and logs.
+const AGY_SKILLS = ['.agents/skills', '.gemini/skills', '.gemini/config/skills', '.gemini/config/plugins']
+
 // For this run only; the CLI's saved settings, which the user's own sessions use, stay as they are.
 // Commands run only inside Agy's sandbox: with "always-proceed" saved, the model could leave it by
 // setting BypassSandbox itself. The allow list replaces the saved one, whose command grants would
@@ -299,7 +303,7 @@ const launchNote = (
   }
   if (kind === 'agy') {
     lines.push(
-      `Never set BypassSandbox, and do not open files outside your folder, the temp folder${project.main ? `, ${project.main} (read only)` : ''} or the paths in this brief: one refused action ends this run with no answer.`,
+      `Never set BypassSandbox, and do not open files outside your folder, the temp folder, your skill folders${project.main ? `, ${project.main} (read only)` : ''} or the paths in this brief: one refused action ends this run with no answer.`,
     )
     if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
   }
@@ -718,7 +722,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. For a short follow-up on an ended run (fix these errors, answer this), pass resume: "<its run id>": the same conversation goes on in the same folder, so it need not read the brief and code again. Add access: "write" to let a reviewer fix its own small findings; it then edits the folder it reviewed in place, not a new worktree. Keep the effort (for Agy, the model too) the same: changing either makes it re-read the whole conversation uncached. For a long fix after a large review, start a new run with the findings instead: every call re-sends the conversation. For a new conversation on its changes, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. For a short follow-up on an ended run (fix these errors, answer this), pass resume: "<its run id>": the same conversation goes on in the same folder, so it need not read the brief and code again. Add access: "write" to let a reviewer fix its own small findings; it then edits the folder it reviewed in place, not a new worktree. Keep the effort (for Agy, the model too) the same: changing either makes it re-read the whole conversation uncached. For a long fix after a large review, start a new run with the findings instead: every call re-sends the conversation. For a new conversation on its changes, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -831,7 +835,7 @@ export const register: Register = (on, options) => {
     const launch = await (kind === 'codex' ? codexLaunch($) : agyLaunch($))
     const project = await projectOf($, place.cwd)
     const home = await homeOf($).catch(() => undefined)
-    const reads = [project.main, home && `${home}/.agents/skills`]
+    const reads = [project.main, ...(home ? AGY_SKILLS.map(path => `${home}/${path}`) : [])]
       .filter((path): path is string => !!path)
       .map(path => path.replace(/\\/g, '/'))
     const windows = await onWindows($)

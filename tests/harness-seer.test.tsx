@@ -561,7 +561,7 @@ test('a write run can stay in place, and a read run never gets a worktree', asyn
   expect(seen[0]?.argv.at(-1)?.endsWith('fix')).toBe(true)
   expect(seen[0]?.argv.at(-1)).toContain('Never set BypassSandbox')
   const settings = JSON.parse(seen[0]?.argv[seen[0].argv.indexOf('--settings') + 1] ?? '{}')
-  expect(settings.permissions.allow).toEqual(['read_file(D:/r/app)', 'read_file(C:/u/.agents/skills)'])
+  expect(settings.permissions.allow).toEqual(['read_file(D:/r/app)', 'read_file(C:/u/.agents/skills)', 'read_file(C:/u/.gemini/skills)', 'read_file(C:/u/.gemini/config/skills)', 'read_file(C:/u/.gemini/config/plugins)'])
   expect(seen[1]?.argv).toContain('windows.sandbox="mxc"')
   expect(seen[1]?.input).not.toContain('git commit')
 })
