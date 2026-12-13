@@ -11,6 +11,7 @@ import {
   applyEnds,
   applyTabs,
   claimTabsByTitle,
+  conversationOf,
   asSharedSession,
   asTask,
   codexLimits,
@@ -33,6 +34,9 @@ import {
   nextLook,
   progressOf,
   redact,
+  resumeRefusal,
+  runLogUsage,
+  runMark,
   scriptsOf,
   share,
   summarize,
@@ -81,6 +85,8 @@ const stops = new Map<string, () => void>()
 // Task ends seen before their run knew its task id: a short task can end while its Bash call returns.
 const early = new Map<string, TaskEnd>()
 const KEEP_EARLY = 50
+// Conversations a follow-up is continuing, from just before its row exists until it ends.
+const resuming = new Set<string>()
 let seq = 0
 
 const rememberEarly = (ends: readonly TaskEnd[]) => {
@@ -120,6 +126,7 @@ const argvFor = (
   exe = kind,
   windows = false,
   reads: readonly string[] = [],
+  conversation?: string,
 ): { argv: string[]; input?: string } => {
   if (kind === 'codex') {
     // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
@@ -129,13 +136,23 @@ const argvFor = (
     if (windows) argv.push('-c', 'windows.sandbox="mxc"')
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
+    // `resume` takes no -s of its own: the sandbox and the rest must come before it, where they apply to it too.
+    if (conversation) argv.push('resume', conversation)
     // The prompt goes in on stdin so long briefs do not hit argv limits.
     return { argv: [...argv, '-'], input: prompt }
   }
   const argv = ['agy', '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--settings', agySettings(reads), '--output-format', 'text']
   if (model) argv.push('--model', model)
   if (effort) argv.push('--effort', effort)
+  if (conversation) argv.push('--conversation', conversation)
   return { argv: [...argv, '--print', prompt] }
+}
+
+/** A folder as a later follow-up can find it, after the session has moved. */
+const absolute = async ($: EngineInterface, path: string | undefined): Promise<string | undefined> => {
+  if (path && /^(?:[A-Za-z]:[\\/]|[\\/])/.test(path)) return path
+  const base = await $.session.cwd().catch(() => undefined)
+  return base && path ? `${base.replace(/[\\/]$/, '')}/${path}` : base
 }
 
 const onWindows = async ($: EngineInterface) => (await $.env.get('OS').catch(() => undefined)) === 'Windows_NT'
@@ -220,19 +237,25 @@ const projectOf = async ($: EngineInterface, cwd: string | undefined): Promise<P
 
 /** What the agent is told about where it runs, so it does not spend turns finding out. */
 const launchNote = (
+  id: string,
   kind: 'codex' | 'agy',
   access: Access,
   place: { worktree?: string; branch?: string },
   shell: string | undefined,
   project: Project = {},
+  resumes?: string,
 ) => {
   const lines: string[] = []
-  if (place.worktree) {
+  if (resumes) {
+    lines.push(
+      `It continues your run ${resumes} in the same folder${place.worktree ? `, the git worktree ${place.worktree} on branch ${place.branch}` : ''}, with the same limits. What you read and did there still counts, so do not start over; only read a file again before you edit it, since it may have changed.`,
+    )
+  } else if (place.worktree) {
     lines.push(
       `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
     )
   }
-  if (project.guide) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
+  if (project.guide && !resumes) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
   if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
   if (kind === 'codex' && access === 'write') {
     lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
@@ -244,7 +267,36 @@ const launchNote = (
     if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
   }
   lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
-  return `Launcher note: ${lines.join(' ')}\n\n`
+  return `${runMark(id)} ${lines.join(' ')}\n\n`
+}
+
+type Earlier = { run: Run & { access: Access; cwd: string; logId: string }; conversation: string }
+
+/** The run a follow-up continues, or why it cannot: never another conversation in its place. */
+const earlierOf = async (
+  $: EngineInterface,
+  input: { resume?: unknown; cwd?: unknown; worktree?: unknown; access?: unknown },
+  kind: 'codex' | 'agy',
+): Promise<Earlier | { deny: string }> => {
+  const id = input.resume
+  if (typeof id !== 'string' || !id) return { deny: 'resume must be the id of an earlier run.' }
+  if (input.cwd !== undefined || input.worktree !== undefined) return { deny: "resume keeps the earlier run's folder: leave out cwd and worktree." }
+  const find = async () => (await read($, runs)).find(run => run.id === id)
+  // A run that ended within seconds may not have claimed its log yet. A pass already under way may have missed it.
+  for (let pass = 0; pass < 2 && (await find())?.logId === undefined; pass += 1) await syncUsage($)
+  const refusal = resumeRefusal(await read($, runs), id, kind)
+  if (refusal) return { deny: refusal }
+  const run = await find()
+  const conversation = conversationOf(kind, run?.logId)
+  if (!run?.access || !run.cwd || !run.logId || !conversation) return { deny: `Run ${id} cannot be resumed.` }
+  if (input.access !== undefined && input.access !== run.access) {
+    return { deny: `Run ${id} had ${run.access} access and keeps it when resumed. Start a new run for other access.` }
+  }
+  const has = (path: string) => $.fs.exists(path).catch(() => false)
+  if (!(await has(run.cwd))) return { deny: `The folder of run ${id} is gone: ${run.cwd}. Start a new run.` }
+  const home = await homeOf($)
+  if (!home || !(await has(logPath(kind, home, run.logId)))) return { deny: `The conversation of run ${id} is no longer on disk. Start a new run.` }
+  return { run: { ...run, access: run.access, cwd: run.cwd, logId: run.logId }, conversation }
 }
 
 const newId = (kind: Kind, now: number) => {
@@ -378,9 +430,13 @@ const noteLogs = async ($: EngineInterface, run: Run) => {
   }
 }
 
-const readUsage = async ($: EngineInterface, kind: Kind, home: string, name: string) => {
-  const path = kind === 'codex' ? `${codexSessions(home)}/${name}` : agyTranscript(home, name)
-  const text = await $.fs.read(path)
+const logPath = (kind: Kind, home: string, name: string) => (kind === 'codex' ? `${codexSessions(home)}/${name}` : agyTranscript(home, name))
+
+/** A run's usage from a log. A run of the `run` tool must find its own brief there; others go by the log's start. */
+const readUsage = async ($: EngineInterface, run: Run, home: string, name: string) => {
+  const { kind } = run
+  const text = await $.fs.read(logPath(kind, home, name))
+  if (run.source === 'tool' && run.access && (kind === 'codex' || kind === 'agy')) return runLogUsage(kind, text, run.id)
   return kind === 'codex' ? codexLogUsage(text) : agyLogUsage(text)
 }
 
@@ -411,7 +467,7 @@ const syncUsageOnce = async ($: EngineInterface) => {
       let name = run.logId
       let usage: LogUsage | undefined
       if (name) {
-        usage = await readUsage($, run.kind, home, name).catch(() => undefined)
+        usage = await readUsage($, run, home, name).catch(() => undefined)
       } else {
         const seen = seenLogs.get(run.id)
         const fresh = (await logNames($, run.kind, home, run.startedAt)).filter(one => !claimed.has(one) && !seen?.has(one))
@@ -419,7 +475,7 @@ const syncUsageOnce = async ($: EngineInterface) => {
         let best: { name: string; usage: LogUsage } | undefined
         // At most a few candidates a pass, so a busy log folder does not stall the host.
         for (const one of fresh.slice(-MAX_CANDIDATES)) {
-          const found = await readUsage($, run.kind, home, one).catch(() => undefined)
+          const found = await readUsage($, run, home, one).catch(() => undefined)
           if (!found?.startedAt || !logFitsRun(found.startedAt, run.startedAt)) continue
           if (!best || Math.abs(found.startedAt - run.startedAt) < Math.abs((best.usage.startedAt ?? 0) - run.startedAt)) best = { name: one, usage: found }
         }
@@ -628,7 +684,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. To continue a run in a later round, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. For a short follow-up on an ended run (fix these errors, answer this), pass resume: "<its run id>": the same conversation goes on in the same folder with the same access, so it need not read the brief and code again. For a new conversation on its changes, pass its worktree as cwd with worktree: false; a new worktree would not have its uncommitted changes. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, the skills folder and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -652,6 +708,11 @@ export const register: Register = (on, options) => {
           worktree: {
             type: 'boolean',
             description: 'Write access only. true (default): run in a new git worktree. false: edit cwd in place.',
+          },
+          resume: {
+            type: 'string',
+            description:
+              'Id of an ended run of this session and harness to continue with this prompt. Keeps its folder, access, model and effort; model and effort may be overridden. Not with cwd, worktree or a different access.',
           },
         },
         required: ['harness', 'prompt'],
@@ -700,10 +761,11 @@ export const register: Register = (on, options) => {
       task?: unknown
       cwd?: string
       worktree?: unknown
+      resume?: unknown
     }
     if (input.harness !== 'codex' && input.harness !== 'agy') return { deny: 'harness must be "codex" or "agy".' }
-    const access = input.access ?? 'read'
-    if (access !== 'read' && access !== 'write') return { deny: 'access must be "read" or "write".' }
+    const asked = input.access ?? 'read'
+    if (asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
     if (input.task !== undefined && asTask(input.task) === undefined) return { deny: 'task must be "review", "explore" or "code".' }
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
     const kind = input.harness
@@ -711,20 +773,41 @@ export const register: Register = (on, options) => {
     if (!prompt.trim()) return { deny: 'prompt is empty.' }
     if (prompt.length > MAX_PROMPT) return { deny: `prompt is ${prompt.length} characters; the limit is ${MAX_PROMPT}.` }
 
+    const found = input.resume === undefined ? undefined : await earlierOf($, input, kind)
+    if (found && 'deny' in found) return found
+    const earlier = found?.run
+    const conversation = found?.conversation
+    const access: Access = earlier?.access ?? asked
+
     const now = await $.clock.now()
     const id = newId(kind, now)
-    const model = input.model ?? ''
-    const effort = input.effort ?? ''
+    const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
+    const model = input.model ?? saved(earlier?.model)
+    const effort = input.effort ?? saved(earlier?.effort)
     const title = (input.title ?? prompt.split('\n')[0] ?? '').slice(0, 80)
     // Placed before the row exists, so a refused worktree leaves no failed row behind.
-    const place = access === 'write' && input.worktree !== false ? await placeRun($, id, input.cwd) : { cwd: input.cwd }
+    const place: Place = earlier
+      ? { cwd: earlier.cwd, worktree: earlier.worktree, branch: earlier.branch }
+      : access === 'write' && input.worktree !== false
+        ? await placeRun($, id, input.cwd)
+        : { cwd: input.cwd }
     if ('deny' in place) return { deny: place.deny }
+    const cwd = await absolute($, place.cwd)
     const launch = kind === 'codex' ? await codexLaunch($) : { exe: 'agy' }
     const project = await projectOf($, place.cwd)
     const home = await homeOf($).catch(() => undefined)
     const reads = [project.main, home && `${home}/.agents/skills`]
       .filter((path): path is string => !!path)
       .map(path => path.replace(/\\/g, '/'))
+    const windows = await onWindows($)
+    // Held until the run ends, and taken with no await after the check, so two calls at once cannot both pass.
+    if (conversation) {
+      if (resuming.has(conversation)) return { deny: `The conversation of run ${earlier?.id} is already being continued.` }
+      resuming.add(conversation)
+    }
+    const release = () => {
+      if (conversation) resuming.delete(conversation)
+    }
     await startRun($, setting, {
       id,
       kind,
@@ -736,17 +819,25 @@ export const register: Register = (on, options) => {
       startedAt: now,
       summary: '',
       output: '',
-      task: taskOfRun(access, asTask(input.task)),
+      task: taskOfRun(access, asTask(input.task) ?? earlier?.task),
       worktree: place.worktree,
       branch: place.branch,
+      access,
+      cwd,
+      // Its log is the earlier run's, which began long before this run, so it is named here and not searched for.
+      ...(earlier ? { resumes: earlier.id, logId: earlier.logId } : {}),
+    }).catch(err => {
+      release()
+      throw err
     })
 
-    const brief = launchNote(kind, access, place, launch.shell, project) + prompt
-    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, await onWindows($), reads)
+    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier?.id) + prompt
+    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
     } catch (err) {
+      release()
       const summary = `Could not run ${kind}: ${String(err)}`
       await patchRun($, id, { state: 'failed', endedAt: await $.clock.now(), exitCode: null, summary })
       return { deny: summary }
@@ -787,7 +878,8 @@ export const register: Register = (on, options) => {
           endedAt: await $.clock.now(),
           exitCode: code,
           output,
-          tokens: tokensOf(output),
+          // Codex's closing figure covers the whole conversation; a follow-up's own share comes from the log.
+          ...(earlier ? {} : { tokens: tokensOf(output) }),
           summary: failure || summarize(output) || '(no output)',
         })
       } catch {
@@ -795,14 +887,16 @@ export const register: Register = (on, options) => {
         await patchRun($, id, { state, endedAt: Date.now(), exitCode: code }).catch(() => undefined)
       } finally {
         stops.delete(id)
+        release()
       }
       try {
         $.ui.toast(`${kind} ${state}: ${redact(title)}`)
         if (!cancelled) {
           const where = place.worktree
-            ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there. For another round on them, pass that path as cwd with worktree: false.`
+            ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there.`
             : ''
-          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.` })
+          const again = ` For a short follow-up, call ${RUN_TOOL} with resume: "${id}"${place.worktree ? '; for a new conversation on its changes, pass that path as cwd with worktree: false' : ''}.`
+          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.${again}` })
         }
       } catch {
         // The row shows the end; only the notice is lost.
@@ -810,7 +904,7 @@ export const register: Register = (on, options) => {
     })()
 
     const where = place.worktree ? { worktree: place.worktree, branch: place.branch } : { cwd: place.cwd ?? '(session cwd)' }
-    return { result: JSON.stringify({ id, state: 'running', ...where, note: `Started. Read it later with ${RESULT_TOOL}.` }) }
+    return { result: JSON.stringify({ id, state: 'running', ...(earlier ? { resumes: earlier.id } : {}), ...where, note: `Started. Read it later with ${RESULT_TOOL}.` }) }
   }).catch(() => ({ deny: 'harness-seer: the run tool failed to start.' }))
 
   on('tool.call', { tool: RESULT_TOOL }, async ($, e) => {

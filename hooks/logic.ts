@@ -633,6 +633,73 @@ export const agyLogUsage = (text: string): LogUsage | undefined => {
   return startedAt === undefined ? undefined : { startedAt, tokens, cached }
 }
 
+/** How a run's brief starts. Both CLIs log it, so a log with it is that run's and no other's. */
+export const runMark = (id: string): string => `Launcher note: this is run ${id}.`
+
+// Any run's mark at the start of a logged prompt; Agy logs a plan-mode prompt with `/plan ` before it.
+const MARK = /^(?:<USER_REQUEST>\s*)?(?:\/plan\s+)?Launcher note: this is run ([\w-]+)\./
+
+/** The run whose brief a log line holds, when the line is a user's message that starts with one. */
+const markIn = (kind: Kind, line: string): string | undefined => {
+  if (!line.includes('Launcher note: this is run ')) return undefined
+  try {
+    const row = JSON.parse(line) as {
+      type?: unknown
+      source?: unknown
+      content?: unknown
+      payload?: { type?: unknown; role?: unknown; content?: { text?: unknown }[] }
+    }
+    if (kind === 'agy') return row.type === 'USER_INPUT' && typeof row.content === 'string' ? MARK.exec(row.content)?.[1] : undefined
+    if (row.type !== 'response_item' || row.payload?.type !== 'message' || row.payload.role !== 'user') return undefined
+    const first = Array.isArray(row.payload.content) ? row.payload.content[0]?.text : undefined
+    return typeof first === 'string' ? MARK.exec(first)?.[1] : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * What one run used, from a log that may hold several runs of one conversation: the part from its own brief to
+ * the next run's. Undefined when the log does not hold that run's brief, so it is not that run's log.
+ */
+export const runLogUsage = (kind: 'codex' | 'agy', text: string, id: string): LogUsage | undefined => {
+  const all = lines(text)
+  const marks = all.map(line => markIn(kind, line))
+  const from = marks.indexOf(id)
+  if (from < 0) return undefined
+  const next = marks.findIndex((mark, at) => at > from && mark !== undefined && mark !== id)
+  const upTo = next < 0 ? all : all.slice(0, next)
+  if (kind === 'agy') return agyLogUsage(upTo.slice(from).join('\n'))
+  // Codex counts up over the whole conversation, so what came before the brief is taken off.
+  const total = codexLogUsage(upTo.join('\n'))
+  const before = codexLogUsage(all.slice(0, from).join('\n'))
+  if (!total) return undefined
+  return { ...total, tokens: Math.max(0, total.tokens - (before?.tokens ?? 0)), cached: Math.max(0, total.cached - (before?.cached ?? 0)) }
+}
+
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/
+
+/** The id a CLI resumes a conversation by, from a run's log: in a Codex rollout's file name, or Agy's folder name itself. */
+export const conversationOf = (kind: 'codex' | 'agy', logId: string | undefined): string | undefined => {
+  if (!logId) return undefined
+  return new RegExp(kind === 'codex' ? `-(${UUID.source})\\.jsonl$` : `^(${UUID.source})$`, 'i').exec(logId)?.[1]
+}
+
+/** Why a run cannot be continued, or undefined when it can; whether its folder is still there is checked apart. */
+export const resumeRefusal = (list: readonly Run[], id: string, harness: 'codex' | 'agy'): string | undefined => {
+  const run = list.find(one => one.id === id)
+  if (!run) return `No run in this session has id ${id}.`
+  if (run.source !== 'tool') return `Run ${id} was not started by the run tool, so it cannot be resumed.`
+  if (run.kind !== harness) return `Run ${id} is a ${run.kind} run; resume it with harness "${run.kind}".`
+  if (run.state === 'running') return `Run ${id} is still running. Wait for its end notice, then resume it.`
+  // Both are kept by runs that can be resumed; an older run lacks them, and its log was matched by time alone.
+  if (!run.access || !run.cwd) return `Run ${id} was started before runs could be resumed. Start a new run.`
+  if (!conversationOf(harness, run.logId)) return `The conversation of run ${id} is not known, so it cannot be resumed. Start a new run.`
+  const busy = list.find(one => one.state === 'running' && one.logId === run.logId)
+  if (busy) return `The conversation of run ${id} is already being continued by run ${busy.id}. Wait for that to end.`
+  return undefined
+}
+
 /** Whether a log started close enough after a run to be that run's: from 15 seconds before to 3 minutes after. */
 export const logFitsRun = (logStart: number, runStart: number): boolean => logStart >= runStart - 15_000 && logStart <= runStart + 180_000
 

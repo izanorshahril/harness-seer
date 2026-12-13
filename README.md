@@ -10,12 +10,12 @@ The code and icons are written here; none is copied from savvy-progress, and the
 | --- | --- |
 | `/runs` pane | A header line (running count, tokens, longest run, scope and clear buttons) and a line each of Codex and Agy usage, as percent used (or left, by the `usageShows` setting), coloured by what is left as cache-seer colours it. Then two lines a run beside its pixel character: the title with a state mark and elapsed time, then an estimated progress bar, kind, model, effort and tokens, with Cancel, or Mark ended for a run whose end never arrived (it only closes the row). Each kind has one body (a CRT for Codex, a hovering orb for Agy, cache-seer's critter for subagents, a crate for tasks) always in its harness's one colour, wearing one of 24 hats (8 styles in 3 colourways), so neighbours differ. A run's task adds a prop: a review run wears glasses or holds a magnifier, an explore run holds binoculars or a compass, and a code run holds a pickaxe, a hammer or a gamepad. |
 | Band above the prompt | Appears only while something runs, with a live icon and count per kind and a button to the pane. |
-| `mcp__harness-seer__run` | Starts Codex or Agy in the background. It ends with a notice to the session. `access: "read"` (default) is for reviews: Codex read-only sandbox, Agy plan mode, run in `cwd`. `access: "write"` is for implementation: Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on. A write run gets its own git worktree, made from `HEAD` of `cwd`'s repository under `~/.claude/harness-seer/worktrees/` on branch `harness/<run id>`; the start result and the end notice name both. `worktree: false` edits `cwd` in place instead. A `cwd` outside any repository runs in place. `task` (`review`, `explore` or `code`) picks the run's prop: the default is `review` for read and `code` for write. |
+| `mcp__harness-seer__run` | Starts Codex or Agy in the background. It ends with a notice to the session. `access: "read"` (default) is for reviews: Codex read-only sandbox, Agy plan mode, run in `cwd`. `access: "write"` is for implementation: Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on. A write run gets its own git worktree, made from `HEAD` of `cwd`'s repository under `~/.claude/harness-seer/worktrees/` on branch `harness/<run id>`; the start result and the end notice name both. `worktree: false` edits `cwd` in place instead. A `cwd` outside any repository runs in place. `resume: "<run id>"` continues an ended run's conversation instead of starting one (see Follow-ups). `task` (`review`, `explore` or `code`) picks the run's prop: the default is `review` for read and `code` for write. |
 | `mcp__harness-seer__result` | Reads a run's state and output tail. |
 
 ## Status
 
-Validation and 53 tests pass against the engine's test harness, using stubbed engine responses.
+Validation and 58 tests pass against the engine's test harness, using stubbed engine responses.
 It has not yet run in a live session, so check these first, then install it for all sessions:
 
 1. Start a session with `claude --plugin-dir ./harness-seer` from the folder that holds your clone.
@@ -53,6 +53,29 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 - An Agy action that would need approval is refused, and that ends its run with no answer. Keep its briefs in a folder it can read.
 - Agy's Windows sandbox cannot run the Rust linker, so `cargo build` and `cargo test` fail in it; the caller, or a Codex run, does those.
 
+## Follow-ups
+
+`run({ harness, prompt, resume: "<run id>" })` continues an ended run, so a short follow-up ("fix these compile errors") need not read the brief and the code again.
+It is a new run with its own id and row; its record names the earlier one as `resumes`.
+
+- It keeps the earlier run's folder (its worktree and branch too), access, model and effort. Only `model` and `effort` can be changed; `cwd`, `worktree` or another `access` is refused.
+- It starts with the same limits as the first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
+- The conversation is found by the run id in its own log, never by "most recent". When it is not certain, the call is refused and no new conversation is started.
+- It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
+- Tokens show only the follow-up's own use, not the whole conversation's.
+
+Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a resumed run:
+
+| Asked to | Codex | Agy |
+| --- | --- | --- |
+| Write in its folder, read access | Access is denied | Refused: `write_file` needs a permission |
+| Write outside its worktree, write access | Access is denied; the same write inside worked | Refused: `write_file` needs a permission |
+| Leave the sandbox | Its log has the same sandbox policy for both turns, and its commands ran under the `mxc` helper | A command with BypassSandbox is refused |
+
+A question about a 670-line file, asked of `gemini-4-hydrogen-low` as a follow-up and as a new run, took 7 against 18 seconds and 2.8k against 33k tokens not served from cache.
+One about a 4-line file, asked of `gpt-6-luna` in Codex, took 10 against 47 seconds and 0.5k against 17k such tokens.
+Each was measured once, on a busy PC, so take the times as rough.
+
 ## Limits
 
 - A foreground script that reaches Codex through an imported helper is not recognised, because only the named script is read.
@@ -64,11 +87,11 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 - The history keeps every running run, plus the newest ended ones up to 80 runs in all; other sessions see every running run, plus ended ones up to 30 in all.
 - The `run` tool spawns `codex` and `agy` without a shell, so on Windows each must resolve to an `.exe` on `PATH`; a `.cmd`-only install fails to start and shows as failed.
 - On Windows, Codex's sandbox cannot start an app execution alias such as the Microsoft Store `pwsh.exe`, so every shell command it tries fails with `CreateProcessAsUserW` error 5. The `run` tool therefore starts Codex with the `Microsoft\WindowsApps` folders taken off its `PATH`. Codex then uses PowerShell 7 if a folder still on its `PATH` has `pwsh.exe`, and otherwise falls back to Windows PowerShell 5.1. Tools that exist only as such aliases are unavailable to it. A `codex exec` you start yourself from a shell still hits the error, unless you remove those folders from its `PATH` the same way.
-- A write run's worktree starts from the last commit: uncommitted and git-ignored files, such as a brief under `.agents/`, are not in it, so give briefs by absolute path. Codex cannot write `.git` from its sandbox, so it cannot commit, even in a worktree: the caller reviews and commits its changes. For a later round on the same work, pass the run's worktree as `cwd` with `worktree: false`, since a new worktree would not have those uncommitted changes. A new worktree also lacks ignored dependencies and build output such as `node_modules` or `target`. Worktrees are kept after the run; remove one with `git worktree remove <path>` and `git branch -D harness/<run id>`.
+- A write run's worktree starts from the last commit: uncommitted and git-ignored files, such as a brief under `.agents/`, are not in it, so give briefs by absolute path. Codex cannot write `.git` from its sandbox, so it cannot commit, even in a worktree: the caller reviews and commits its changes. For a later round on the same work, use `resume`, or for a new conversation pass the run's worktree as `cwd` with `worktree: false`, since a new worktree would not have those uncommitted changes. A new worktree also lacks ignored dependencies and build output such as `node_modules` or `target`. Worktrees are kept after the run; remove one with `git worktree remove <path>` and `git branch -D harness/<run id>`.
 - Each run's brief starts with a short launcher note on where it runs: the worktree, the main checkout's `AGENTS.md` or `CLAUDE.md` when the worktree lacks it, the Windows shell, what not to do (commit, leave Agy's sandbox), and to name builds or browser checks it could not start. The agent then does not spend turns finding out.
 - A run's task is never inferred from its prompt. A harness run has the task its caller names, else `review` for read and `code` for write. A subagent's task comes from its type name: one with `review`, `audit`, `critic` or `verif` in it reviews, one with `explor`, `research`, `search` or `investigat` explores, and one with `implement`, `engineer`, `coder`, `coding`, `develop` or `build` codes. Other types, and every shell and terminal run, draw no prop.
 - Progress is an estimate: nothing reports real progress, so the bar moves with elapsed time against the median length of this session's finished runs of that kind (or a default), reaching 90% at that length and never 100% until the run ends.
-- No cost is estimated. Tokens show for Codex, Agy and subagent runs, with the share served from cache, so heavy tasks stand out; shell tasks show none. Codex runs read theirs (and the real model and effort) from their own session log in `~/.codex/sessions`, Agy runs from their conversation transcript in `~/.gemini/antigravity-cli/brain`. A run claims only a log that appeared after it started and began within 3 minutes of it, so two Codex or Agy runs started within moments of each other (in any session, or outside Claude Code) can swap usage, since neither CLI reports which log a launch wrote. A resumed Codex session (`codex exec resume`) writes to its old log, so its usage is not shown.
+- No cost is estimated. Tokens show for Codex, Agy and subagent runs, with the share served from cache, so heavy tasks stand out; shell tasks show none. Codex runs read theirs (and the real model and effort) from their own session log in `~/.codex/sessions`, Agy runs from their conversation transcript in `~/.gemini/antigravity-cli/brain`. A run claims only a log that appeared after it started and began within 3 minutes of it. A run of the `run` tool must also find its own run id there, in the launcher note its brief starts with, so it never takes another's. Codex and Agy commands run from a shell or terminal have no such note: two started within moments of each other can swap usage, since neither CLI reports which log a launch wrote, and one that resumes a session (`codex exec resume`) writes to its old log, so its usage is not shown. A log over 4 MiB can no longer be read, so a long run's figures stop there.
 - Titles and summaries are shown and shared with paths (quoted ones whole), file names, emails, bearer tokens and secret-named `KEY=value` or `--token value` arguments replaced by `…`; a project in a home folder is shared as `home`. Redaction is pattern-based, so an unusual secret can still pass, and the model and effort are redacted too; a Bash run is titled by its description, not its command. The full command stays in the run's record, which only the result tool reads.
 - Codex limits come from the newest log in `~/.codex/sessions/<today or yesterday>`, read every minute; Codex writes them only while it runs, so older figures say how old they are.
 - Agy limits are asked of the agy CLI every 5 minutes with `agy --print /usage --output-format json`, which answers each model group's 5-hour and weekly windows without running a model turn or writing a conversation.

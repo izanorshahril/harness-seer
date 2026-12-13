@@ -27,6 +27,10 @@ import {
   freshOthers,
   markReloaded,
   projectName,
+  conversationOf,
+  resumeRefusal,
+  runLogUsage,
+  runMark,
   harnessInScript,
   harnessOf,
   hostPath,
@@ -964,4 +968,173 @@ test('a reload ends orphaned runs with an end time and stops clocks left running
   expect(by('task')?.endedAt).toBe(undefined)
   expect(by('old-lost')?.endedAt).toBe(at)
   expect(by('ended')?.endedAt).toBe(at - 1_000)
+})
+
+const UUID_A = '01a26f86-6205-7f22-824e-a5bc44647a93'
+const ROLLOUT = `2025/10/09/rollout-2025-10-09T08-53-20-${UUID_A}.jsonl`
+const userRow = (text: string, at = '2025-10-09T08:53:21.000Z') =>
+  JSON.stringify({ timestamp: at, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
+const totalRow = (total: number, cached: number) =>
+  JSON.stringify({ timestamp: '2025-10-09T08:54:00.000Z', type: 'event_msg', payload: { info: { total_token_usage: { total_tokens: total, cached_input_tokens: cached } } } })
+
+test('a log belongs to the run whose brief it holds, and each run of a conversation counts its own share', () => {
+  const codex = [
+    '{"timestamp":"2025-10-09T08:53:20.000Z","type":"session_meta","payload":{}}',
+    userRow('# AGENTS.md instructions'),
+    userRow(`${runMark('codex-1')} Your shell is x.\n\nreview`),
+    totalRow(1000, 100),
+    totalRow(3000, 900),
+    // A brief that only quotes another run's note is not that run's.
+    userRow(`${runMark('codex-2')} See "${runMark('codex-9')}"`),
+    totalRow(3500, 1300),
+  ].join('\n')
+  expect([runLogUsage('codex', codex, 'codex-1')?.tokens, runLogUsage('codex', codex, 'codex-1')?.cached]).toEqual([3000, 900])
+  expect([runLogUsage('codex', codex, 'codex-2')?.tokens, runLogUsage('codex', codex, 'codex-2')?.cached]).toEqual([500, 400])
+  expect(runLogUsage('codex', codex, 'codex-9')).toBeUndefined()
+  expect(runLogUsage('codex', codex, 'codex')).toBeUndefined()
+  const step = (input: number, read: number) =>
+    JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: '2025-10-09T08:54:00Z', input_tokens: input, cache_read_tokens: read, output_tokens: 1 })
+  const asked = (text: string) => JSON.stringify({ type: 'USER_INPUT', created_at: '2025-10-09T08:53:21Z', content: `<USER_REQUEST>\n${text}` })
+  const agy = [asked(`/plan ${runMark('agy-1')} x`), step(100, 0), asked(`${runMark('agy-2')} y`), step(10, 90)].join('\n')
+  expect([runLogUsage('agy', agy, 'agy-1')?.tokens, runLogUsage('agy', agy, 'agy-2')?.tokens, runLogUsage('agy', agy, 'agy-2')?.cached]).toEqual([101, 101, 90])
+  expect(runLogUsage('agy', agy, 'agy-3')).toBeUndefined()
+})
+
+test('a conversation id is read only from a log name that has one', () => {
+  expect(conversationOf('codex', ROLLOUT)).toBe(UUID_A)
+  expect(conversationOf('agy', UUID_A)).toBe(UUID_A)
+  expect(conversationOf('agy', '--continue')).toBeUndefined()
+  expect(conversationOf('codex', '2025/10/09/rollout-mine.jsonl')).toBeUndefined()
+  expect(conversationOf('codex', undefined)).toBeUndefined()
+})
+
+test('a run that cannot be continued says why', () => {
+  const ended: Run = { ...running, id: 'r', kind: 'codex', source: 'tool', state: 'done', taskId: undefined, access: 'read', cwd: 'D:/r', logId: ROLLOUT }
+  expect(resumeRefusal([ended], 'r', 'codex')).toBeUndefined()
+  expect(resumeRefusal([{ ...ended, state: 'lost' }], 'r', 'codex')).toBeUndefined()
+  expect(resumeRefusal([ended], 'nope', 'codex')).toContain('No run')
+  expect(resumeRefusal([ended], 'r', 'agy')).toContain('is a codex run')
+  expect(resumeRefusal([{ ...ended, state: 'running' }], 'r', 'codex')).toContain('still running')
+  expect(resumeRefusal([ended, { ...ended, id: 'r2', state: 'running' }], 'r', 'codex')).toContain('already being continued by run r2')
+  for (const source of ['agent', 'shell', 'terminal'] as const) expect(resumeRefusal([{ ...ended, source }], 'r', 'codex')).toContain('not started by the run tool')
+  expect(resumeRefusal([{ ...ended, access: undefined }], 'r', 'codex')).toContain('before runs could be resumed')
+  expect(resumeRefusal([{ ...ended, cwd: undefined }], 'r', 'codex')).toContain('before runs could be resumed')
+  expect(resumeRefusal([{ ...ended, logId: undefined }], 'r', 'codex')).toContain('not known')
+})
+
+// A host where each run's brief lands in a log of its own CLI, as both CLIs write it, and runs end when told to.
+const resumeHost = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+  stubEngine(on)
+  const seen: Spawned[] = []
+  const notices: string[] = []
+  const host = { seen, notices, hold: false, gone: new Set<string>(), gitCalls: [] as string[][] }
+  windowsRepo(on, host.gitCalls)
+  const logs = new Map<string, string>()
+  const at = new Date(1_760_000_001_000).toISOString()
+  const day = new Date(1_760_000_000_000)
+  const folder = `${day.getFullYear()}/${String(day.getMonth() + 1).padStart(2, '0')}/${String(day.getDate()).padStart(2, '0')}`
+  const norm = (path: string) => path.replace(/\\/g, '/')
+  on('fs.exists', (_, e) => ({ value: !host.gone.has(norm((e as { path: string }).path)) && !/AGENTS|CLAUDE/.test((e as { path: string }).path) }))
+  on('fs.list', (_, e) => {
+    const path = norm(String((e as { path?: string }).path ?? ''))
+    const names = [...logs.keys()].filter(one => (path.endsWith('/brain') ? !one.endsWith('.jsonl') : path.endsWith(folder) && one.endsWith('.jsonl')))
+    return { value: names.map(name => ({ name, kind: name.endsWith('.jsonl') ? 'file' : 'dir', size: 10, mtimeMs: 1, isLink: false })) as never }
+  })
+  on('fs.read', (_, e) => {
+    const path = norm((e as { path: string }).path)
+    for (const [name, text] of logs) if (path.includes(name)) return { value: text }
+    throw new Error('missing')
+  })
+  on('process.spawn', async function* (_, e) {
+    const one = e as unknown as Spawned
+    seen.push(one)
+    const codex = one.input !== undefined
+    const n = String(seen.length).padStart(12, '0')
+    const brief = one.input ?? one.argv.at(-1) ?? ''
+    if (!one.argv.includes('resume') && !one.argv.includes('--conversation')) {
+      const uuid = `01a26f86-6205-7f22-824e-${n}`
+      if (codex) logs.set(`rollout-x-${uuid}.jsonl`, `{"timestamp":"${at}","type":"session_meta","payload":{}}\n${userRow(brief, at)}\n${totalRow(50, 5)}`)
+      else logs.set(uuid, JSON.stringify({ type: 'USER_INPUT', created_at: at, content: `<USER_REQUEST>\n${brief}` }))
+    }
+    yield { stream: 'stdout', text: 'ok' } as never
+    while (host.hold) await new Promise<void>(resolve => setTimeout(resolve, 2))
+    return { value: { code: 0 } } as never
+  })
+  on('prompt.submit', (_, e) => {
+    notices.push((e as { text: string }).text)
+    return { text: (e as { text: string }).text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  return host
+}
+const settle = async (done: () => boolean) => {
+  for (let i = 0; i < 100 && !done(); i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+}
+
+test('a follow-up continues the conversation with the same folder, access and limits', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const harness of ['codex', 'agy'] as const) {
+    for (const access of ['read', 'write'] as const) {
+      const call = { tool: 'mcp__harness-seer__run', harness } as const
+      const first = JSON.parse(String((await $.tool.call({ ...call, prompt: 'go', access, cwd: 'D:/r/app', model: 'm1', effort: 'low' })).result))
+      const ends = host.notices.length + 1
+      await settle(() => host.notices.length >= ends)
+      const trees = host.gitCalls.filter(argv => argv[1] === 'worktree').length
+      const again = await $.tool.call({ ...call, prompt: 'fix it', resume: first.id, effort: 'high' })
+      const second = JSON.parse(String(again.result))
+      await settle(() => host.notices.length > ends)
+      const [before, after] = host.seen.slice(-2) as [Spawned, Spawned]
+      // The same arguments as the first launch, but for the effort asked for, the conversation and the brief.
+      const plain = (one: Spawned) => one.argv.map(word => word.replace('"low"', '"high"').replace(/^low$/, 'high'))
+      if (harness === 'codex') {
+        const id = after.argv.at(-2)
+        expect(after.argv).toEqual([...plain(before).slice(0, -1), 'resume', id ?? '', '-'])
+        expect(after.argv.slice(1, 4)).toEqual(['exec', '-s', access === 'write' ? 'workspace-write' : 'read-only'])
+        expect(after.argv).toContain('windows.sandbox="mxc"')
+      } else {
+        const id = after.argv.at(-3)
+        expect(after.argv.slice(0, -1)).toEqual([...plain(before).slice(0, -2), '--conversation', id ?? '', '--print'])
+        expect(after.argv.slice(1, 4)).toEqual(['--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox'])
+      }
+      expect(after.cwd).toBe(before.cwd)
+      expect(after.env).toEqual(before.env)
+      expect(host.gitCalls.filter(argv => argv[1] === 'worktree').length).toBe(trees)
+      const brief = after.input ?? after.argv.at(-1) ?? ''
+      expect(brief.startsWith(runMark(second.id))).toBe(true)
+      expect(brief).toContain(`continues your run ${first.id}`)
+      expect(brief).not.toContain('new git worktree')
+      expect(brief).toContain(harness === 'agy' ? 'Never set BypassSandbox' : 'Your shell is')
+      const row = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: second.id })).result)) as Run
+      const old = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: first.id })).result)) as Run
+      expect([row.resumes, row.access, row.worktree, row.cwd, row.logId, row.model, row.effort]).toEqual([first.id, access, old.worktree, old.cwd, old.logId, 'm1', 'high'])
+      expect(host.notices.at(-1)).toContain(`resume: "${second.id}"`)
+    }
+  }
+})
+
+test('a follow-up that would change the folder, the access or the conversation is refused', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const call = { tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'x' } as const
+  const { id } = JSON.parse(String((await $.tool.call({ ...call, cwd: 'D:/r/app' })).result))
+  await settle(() => host.notices.length > 0)
+  expect((await $.tool.call({ ...call, resume: id, cwd: 'D:/r/app' })).deny).toContain('leave out cwd')
+  expect((await $.tool.call({ ...call, resume: id, worktree: false })).deny).toContain('leave out cwd')
+  expect((await $.tool.call({ ...call, resume: id, access: 'write' })).deny).toContain('had read access')
+  expect((await $.tool.call({ ...call, resume: '' })).deny).toContain('must be the id')
+  expect((await $.tool.call({ ...call, resume: 'nope' })).deny).toContain('No run')
+  host.gone.add('D:/r/app')
+  expect((await $.tool.call({ ...call, resume: id })).deny).toContain('is gone')
+  host.gone.clear()
+  expect(host.seen.length).toBe(1)
+  // Two at once: one goes on, the other is told so.
+  host.hold = true
+  const both = await Promise.all([$.tool.call({ ...call, resume: id }), $.tool.call({ ...call, resume: id })])
+  expect(both.filter(one => one.deny !== undefined).length).toBe(1)
+  expect(both.find(one => one.deny !== undefined)?.deny).toContain('already being continued')
+  host.hold = false
+  await settle(() => host.notices.length > 1)
+  // Once it has ended, the conversation is free again.
+  expect((await $.tool.call({ ...call, resume: id })).deny).toBeUndefined()
 })

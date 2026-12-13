@@ -38,6 +38,12 @@ export type Run = {
   worktree?: string
   /** That worktree's branch. */
   branch?: string
+  /** What a `run` tool run may do, kept so a follow-up gets the same. Never shared. */
+  access?: 'read' | 'write'
+  /** The folder a `run` tool run works in, absolute. Never shared. */
+  cwd?: string
+  /** The earlier run whose conversation this one continues. Never shared. */
+  resumes?: string
 }
 
 /** A run as other sessions read it: never the output, nor a summary drawn from it. */
