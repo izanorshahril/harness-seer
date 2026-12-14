@@ -56,13 +56,14 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 
 ## Follow-ups
 
-`run({ harness, prompt, resume: "<run id>" })` continues an ended run, so a short follow-up ("fix these compile errors") need not read the brief and the code again.
+`run({ harness, prompt, resume: "<run id>" })` continues an ended run, so a question about its answer or findings need not read the brief and the code again.
+For a fix, start a new run at medium effort with the findings instead.
 It is a new run with its own id and row; its record names the earlier one as `resumes`.
 
 - It keeps the earlier run's folder (its worktree and branch too), access, model and effort. `access`, `model` and `effort` can be changed; `cwd` and `worktree` are refused.
-- With `access: "write"`, a reviewer fixes its own findings. It edits the folder it reviewed in place, which for a read run is usually your checkout, not a new worktree.
+- With `access: "write"`, a resumed run edits the folder it worked in, in place, which for a read run is usually your checkout, not a new worktree.
 - Keep the effort, and Agy's model, the same. Measured on both CLIs, a change of access kept the prompt cache, while a change of effort made the next call re-read the whole conversation uncached.
-- Every call re-sends the whole conversation, cached or not, so after a large review give a long fix to a new run with the findings.
+- Every call re-sends the whole conversation, cached or not, which is why fixes go to a new run (see the costs below).
 - It starts with the limits of its access, set as on a first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
 - The conversation is found by the run id in its own log, never by "most recent". When it is not certain, the call is refused and no new conversation is started.
 - It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
@@ -80,6 +81,16 @@ Access changed on resume was checked the same way on 2026-12-14: after read to w
 
 A question about a 670-line file, asked of `gemini-4-hydrogen-low` as a follow-up and as a new run, took 7 against 18 seconds and 2.8k against 33k tokens not served from cache.
 One about a 4-line file, asked of `gpt-6-luna` in Codex, took 10 against 47 seconds and 0.5k against 17k such tokens.
+
+Fixing six findings in four files after a review of 85-95k tokens, measured on 2026-12-14 with `gpt-6-luna` and Gemini 4 Hydrogen, and priced at the API rates of GPT 6.2 Sol and Gemini 4 Neon:
+
+| After the review | Codex | Agy |
+| --- | --- | --- |
+| New run at a lower effort, given the findings | 11.0 and 11.7 cents | 14.5 and 16.0 cents |
+| Resume at the same effort (one run) | 15.2 cents | 21.2 cents |
+| Compact at the same effort, then resume at a lower one | 11.6 and 11.8 cents | 24.5 and 25.5 cents |
+
+Resuming was cheaper only for a three-line fix after a 50k review in Codex, by about 1 cent.
 Each was measured once, on a busy PC, so take the times as rough.
 
 ## Limits
@@ -94,7 +105,7 @@ Each was measured once, on a busy PC, so take the times as rough.
 - The `run` tool spawns `codex` and `agy` without a shell, so on Windows each must resolve to an `.exe` on `PATH`; a `.cmd`-only install fails to start and shows as failed.
 - On Windows, Codex's sandbox cannot start an app execution alias such as the Microsoft Store `pwsh.exe`, so every shell command it tries fails with `CreateProcessAsUserW` error 5. The `run` tool therefore starts Codex with the `Microsoft\WindowsApps` folders taken off its `PATH`. Codex then uses PowerShell 7 if a folder still on its `PATH` has `pwsh.exe`, and otherwise falls back to Windows PowerShell 5.1. Tools that exist only as such aliases are unavailable to it. A `codex exec` you start yourself from a shell still hits the error, unless you remove those folders from its `PATH` the same way.
 - Agy's Windows sandbox cannot read your user profile, so with a `pwsh.exe` there (a portable one, or the Microsoft Store alias) every command it runs fails with `Failed to resolve full path of the current executable`. The `run` tool therefore starts Agy with the profile folders that hold a `pwsh.exe` taken off its `PATH`. Agy then uses a PowerShell 7 outside the profile, such as in Program Files, and otherwise Windows PowerShell 5.1. Other programs in those folders are unavailable to it too.
-- A write run's worktree starts from the last commit: uncommitted and git-ignored files, such as a brief under `.agents/`, are not in it, so give briefs by absolute path. Codex cannot write `.git` from its sandbox, so it cannot commit, even in a worktree: the caller reviews and commits its changes. For a later round on the same work, use `resume`, or for a new conversation pass the run's worktree as `cwd` with `worktree: false`, since a new worktree would not have those uncommitted changes. A new worktree also lacks ignored dependencies and build output such as `node_modules` or `target`. Worktrees are kept after the run; remove one with `git worktree remove <path>` and `git branch -D harness/<run id>`.
+- A write run's worktree starts from the last commit: uncommitted and git-ignored files, such as a brief under `.agents/`, are not in it, so give briefs by absolute path. Codex cannot write `.git` from its sandbox, so it cannot commit, even in a worktree: the caller reviews and commits its changes. For a later round on the same work, start a new run with that worktree as `cwd` and `worktree: false`, since a new worktree would not have those uncommitted changes. A new worktree also lacks ignored dependencies and build output such as `node_modules` or `target`. Worktrees are kept after the run; remove one with `git worktree remove <path>` and `git branch -D harness/<run id>`.
 - Each run's brief starts with a short launcher note on where it runs: the worktree, the main checkout's `AGENTS.md` or `CLAUDE.md` when the worktree lacks it, the Windows shell, what not to do (commit, leave Agy's sandbox), and to name builds or browser checks it could not start. The agent then does not spend turns finding out.
 - A run's task is never inferred from its prompt. A harness run has the task its caller names, else `review` for read and `code` for write. A subagent's task comes from its type name: one with `review`, `audit`, `critic` or `verif` in it reviews, one with `explor`, `research`, `search` or `investigat` explores, and one with `implement`, `engineer`, `coder`, `coding`, `develop` or `build` codes. Other types, and every shell and terminal run, draw no prop.
 - Progress is an estimate: nothing reports real progress, so the bar moves with elapsed time against the median length of this session's finished runs of that kind (or a default), reaching 90% at that length and never 100% until the run ends.
