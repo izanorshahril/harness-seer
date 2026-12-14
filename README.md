@@ -47,9 +47,10 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 | Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
 | Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands can also read folders outside your user profile |
 | Commands outside the sandbox | Refused | Refused, including ones your saved Agy grants allow |
-| Network in commands | Off; its web search works | Off; its web search works |
+| Network in commands | Off; its web search works | Off; its web search works, but it has no tool to open a given page |
 
 - The MXC sandbox needs a Windows 11 build that has it. It is named outright because the older fallback let a read-only run delete files in the home folder; on a PC without it, Codex's commands fail instead of running less protected.
+- `effort` takes `low` to `xhigh`, plus `max` and `ultra` for Codex models that list them. Codex quietly runs another level when the model lacks the one asked for (`gpt-6-luna` ran `ultra` as `medium`), so the row shows the level from its log; Agy refuses the run.
 - An Agy action that would need approval is refused, and that ends its run with no answer. Keep its briefs in a folder it can read.
 - Agy's Windows sandbox cannot run the Rust linker, so `cargo build` and `cargo test` fail in it; the caller, or a Codex run, does those.
 

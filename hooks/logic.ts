@@ -597,7 +597,8 @@ export const codexLogUsage = (text: string): LogUsage | undefined => {
         if (Number.isFinite(at)) startedAt = at
       }
       const payload = row.payload ?? {}
-      if (row.type === 'turn_context' && !model) {
+      // A resumed conversation may change both: the latest turn's are the ones in use.
+      if (row.type === 'turn_context') {
         if (typeof payload.model === 'string') model = payload.model
         const raw = payload.effort ?? payload.reasoning_effort
         if (typeof raw === 'string') effort = raw
@@ -680,7 +681,14 @@ export const runLogUsage = (kind: 'codex' | 'agy', text: string, id: string): Lo
   const total = codexLogUsage(upTo.join('\n'))
   const before = codexLogUsage(all.slice(0, from).join('\n'))
   if (!total) return undefined
-  return { ...total, tokens: Math.max(0, total.tokens - (before?.tokens ?? 0)), cached: Math.max(0, total.cached - (before?.cached ?? 0)) }
+  return {
+    ...total,
+    tokens: Math.max(0, total.tokens - (before?.tokens ?? 0)),
+    cached: Math.max(0, total.cached - (before?.cached ?? 0)),
+    // Codex logs a turn's model and effort just before its brief, so the next run's are in this part of the log too.
+    model: before?.model ?? total.model,
+    effort: before?.effort ?? total.effort,
+  }
 }
 
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/

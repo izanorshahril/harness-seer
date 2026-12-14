@@ -929,7 +929,7 @@ test('a background codex run claims the log that appeared after it, not an older
     return { result: { stdout: '', stderr: '', backgroundTaskId: 'bg30' } }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: 'codex exec "review"', run_in_background: true, description: 'Review the lookup' })
+  await $.tool.call({ tool: 'Bash', command: 'codex exec -c model_reasoning_effort=ultra "review"', run_in_background: true, description: 'Review the lookup' })
   await clock.advance(10_000)
   let one: Run | undefined
   for (let i = 0; i < 50; i++) {
@@ -1034,6 +1034,11 @@ test('a log belongs to the run whose brief it holds, and each run of a conversat
   ].join('\n')
   expect([runLogUsage('codex', codex, 'codex-1')?.tokens, runLogUsage('codex', codex, 'codex-1')?.cached]).toEqual([3000, 900])
   expect([runLogUsage('codex', codex, 'codex-2')?.tokens, runLogUsage('codex', codex, 'codex-2')?.cached]).toEqual([500, 400])
+  // Resumed at another effort: each run shows its own, though the next run's is logged before its brief.
+  const turn = (effort: string) => `{"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"${effort}"}}`
+  const at = codex.split('\n').findIndex(line => line.includes('codex-2'))
+  const mixed = ['{"timestamp":"2026-12-14T01:00:00Z"}', turn('high'), ...codex.split('\n').slice(0, at), turn('medium'), ...codex.split('\n').slice(at)].join('\n')
+  expect([runLogUsage('codex', mixed, 'codex-1')?.effort, runLogUsage('codex', mixed, 'codex-2')?.effort]).toEqual(['high', 'medium'])
   expect(runLogUsage('codex', codex, 'codex-9')).toBeUndefined()
   expect(runLogUsage('codex', codex, 'codex')).toBeUndefined()
   const step = (input: number, read: number) =>

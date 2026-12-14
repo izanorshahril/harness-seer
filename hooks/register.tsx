@@ -110,6 +110,7 @@ const AGY_SKILLS = ['.agents/skills', '.gemini/skills', '.gemini/config/skills',
 // Commands run only inside Agy's sandbox: with "always-proceed" saved, the model could leave it by
 // setting BypassSandbox itself. The allow list replaces the saved one, whose command grants would
 // also run outside the sandbox. Anything else is refused, since a headless run cannot ask.
+// Never grant read_url: it lets sandboxed commands reach the network, and still brings no URL tool.
 const agySettings = (reads: readonly string[]) =>
   JSON.stringify({
     agentMode: '',
@@ -531,7 +532,8 @@ const syncUsageOnce = async ($: EngineInterface) => {
         tokens: found.tokens || run.tokens,
         cached: found.cached,
         ...(found.model && (!run.model || run.model === 'default') ? { model: found.model } : {}),
-        ...(found.effort && (!run.effort || run.effort === 'default') ? { effort: found.effort } : {}),
+        // The log wins: Codex quietly runs another level when the model lacks the one asked for.
+        ...(found.effort ? { effort: found.effort } : {}),
       })
     }
   } catch {
@@ -730,7 +732,11 @@ export const register: Register = (on, options) => {
           prompt: { type: 'string', description: 'The full brief for the external agent.' },
           title: { type: 'string', description: 'Short label for the pane.' },
           model: { type: 'string', description: 'Model id; omit for the CLI default.' },
-          effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
+          effort: {
+            type: 'string',
+            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+            description: 'max and ultra are for Codex models that list them; Codex quietly runs another level when its model lacks the one asked for, and Agy refuses the run.',
+          },
           access: {
             type: 'string',
             enum: ['read', 'write'],
