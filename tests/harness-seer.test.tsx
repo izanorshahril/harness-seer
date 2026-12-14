@@ -745,6 +745,7 @@ test('the pane shows each run with its spec, an estimate bar and the totals', as
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const seen = (re: RegExp) => ui.find({ type: 'Text', text: re }).then(hit => (hit ? re.source : `missing ${re.source}`))
   expect(await seen(/gpt-6.1-sol/)).toBe(String.raw`gpt-6.1-sol`)
+  expect(await seen(/gpt-6.1-sol high/)).toBe('gpt-6.1-sol high')
   expect(await seen(/tok/)).toBe('tok')
   expect(await seen(/100%/)).toBe('100%')
   expect(await seen(/0 running/)).toBe('0 running')

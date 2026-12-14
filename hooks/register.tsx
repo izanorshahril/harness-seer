@@ -673,7 +673,7 @@ const specOf = (kind: Kind, typed: string) => {
   const command = withoutHeredocs(typed)
   return {
     model: flagValue(command, ['--model', '-m']) || 'default',
-    effort: flagValue(command, ['--effort', 'model_reasoning_effort=']) || 'default',
+    effort: flagValue(command, ['--effort', 'model_reasoning_effort']) || 'default',
   }
 }
 
