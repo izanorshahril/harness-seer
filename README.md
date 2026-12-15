@@ -51,6 +51,7 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 
 - The MXC sandbox needs a Windows 11 build that has it. It is named outright because the older fallback let a read-only run delete files in the home folder; on a PC without it, Codex's commands fail instead of running less protected.
 - `effort` takes `low` to `xhigh`, plus `max` and `ultra` for Codex models that list them. Codex quietly runs another level when the model lacks the one asked for (`gpt-6-luna` ran `ultra` as `medium`), so the row shows the level from its log; Agy refuses the run.
+- `effort` also takes `persistent`, for Codex with `gpt-6.3-astra` only. It is a separate mode, not a higher effort: the model keeps working on a long task and can run for hours, up to a day. It is passed as `-c model_reasoning_effort="persistent"`, a route OpenAI does not document for the CLI and that has not been tried in a live run. The `run` tool refuses it for Agy. Its token figures stop updating once its log passes 4 MiB, and the Codex usage line skips that log too.
 - An Agy action that would need approval is refused, and that ends its run with no answer. Keep its briefs in a folder it can read.
 - Agy's Windows sandbox cannot run the Rust linker, so `cargo build` and `cargo test` fail in it; the caller, or a Codex run, does those.
 
