@@ -299,6 +299,10 @@ const launchNote = (
   }
   if (project.guide && !earlier) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
   if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
+  if (kind === 'codex') {
+    // Codex's exec cells default to a 1-second yield, and each wait poll re-reads the whole context.
+    lines.push('Give builds, tests and any command that takes more than a few seconds a long yield_time_ms, 30000 or more, and wait for it with long yields rather than polling every second, since each poll re-reads this whole conversation.')
+  }
   if (kind === 'codex' && access === 'write') {
     lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
   }
@@ -306,6 +310,7 @@ const launchNote = (
     lines.push(
       `Never set BypassSandbox, and do not open files outside your folder, the temp folder, your skill folders${project.main ? `, ${project.main} (read only)` : ''} or the paths in this brief: one refused action ends this run with no answer.`,
     )
+    lines.push('Search before you read and read line ranges, not whole files, and skip generated, minified, vendored and build-output files unless this brief names them.')
     if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
   }
   lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')

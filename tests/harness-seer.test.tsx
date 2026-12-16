@@ -571,6 +571,10 @@ test('a write run can stay in place, and a read run never gets a worktree', asyn
   expect(seen[0]?.env).toBeUndefined()
   expect(seen[0]?.argv.at(-1)?.endsWith('fix')).toBe(true)
   expect(seen[0]?.argv.at(-1)).toContain('Never set BypassSandbox')
+  expect(seen[0]?.argv.at(-1)).toContain('read line ranges, not whole files')
+  expect(seen[0]?.argv.at(-1)).not.toContain('yield_time_ms')
+  expect(seen[1]?.input).toContain('long yield_time_ms, 30000 or more')
+  expect(seen[1]?.input).not.toContain('read line ranges')
   const settings = JSON.parse(seen[0]?.argv[seen[0].argv.indexOf('--settings') + 1] ?? '{}')
   expect(settings.permissions.allow).toEqual(['read_file(D:/r/app)', 'read_file(C:/u/.agents/skills)', 'read_file(C:/u/.gemini/skills)', 'read_file(C:/u/.gemini/config/skills)', 'read_file(C:/u/.gemini/config/plugins)'])
   expect(seen[1]?.argv).toContain('windows.sandbox="mxc"')
@@ -1155,6 +1159,7 @@ test('a follow-up continues the conversation with the same folder, access and li
       expect(brief).toContain(`continues your run ${first.id}`)
       expect(brief).not.toContain('new git worktree')
       expect(brief).toContain(harness === 'agy' ? 'Never set BypassSandbox' : 'Your shell is')
+      expect(brief).toContain(harness === 'agy' ? 'read line ranges' : 'long yield_time_ms')
       const row = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: second.id })).result)) as Run
       const old = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: first.id })).result)) as Run
       expect([row.resumes, row.access, row.worktree, row.cwd, row.logId, row.model, row.effort]).toEqual([first.id, access, old.worktree, old.cwd, old.logId, 'm1', 'high'])
