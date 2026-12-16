@@ -1222,6 +1222,25 @@ test('a follow-up can take other access, with the limits of that access', async 
   }
 })
 
+test('persistent mode reaches Codex and a follow-up keeps it, but Agy is refused before anything starts', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const call = { tool: 'mcp__harness-seer__run', prompt: 'go', model: 'gpt-6.3-astra', effort: 'persistent' } as const
+  const first = JSON.parse(String((await $.tool.call({ ...call, harness: 'codex', cwd: 'D:/r/app' })).result))
+  await settle(() => host.notices.length > 0)
+  expect(host.seen[0]?.argv).toContain('model_reasoning_effort="persistent"')
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'more', resume: first.id })
+  await settle(() => host.notices.length > 1)
+  expect(host.seen[1]?.argv).toContain('model_reasoning_effort="persistent"')
+  const trees = host.gitCalls.filter(argv => argv[1] === 'worktree').length
+  const runs = String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)
+  const agy = await $.tool.call({ ...call, harness: 'agy', access: 'write', cwd: 'D:/r/app' })
+  expect(agy.deny).toContain('Codex with gpt-6.3-astra only')
+  expect(host.seen.length).toBe(2)
+  expect(host.gitCalls.filter(argv => argv[1] === 'worktree').length).toBe(trees)
+  expect(String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)).toBe(runs)
+})
+
 test('a follow-up that would change the folder or the conversation is refused', async ($, on) => {
   const host = resumeHost(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
