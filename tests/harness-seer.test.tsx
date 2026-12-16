@@ -549,6 +549,27 @@ test('Agy starts without the profile folders that hold a pwsh its sandbox cannot
   expect([seen[1]?.argv[0], seen[1]?.env]).toEqual(['agy', undefined])
 })
 
+test('a persistent run is told to state the definition of done it assumes', async ($, on) => {
+  stubEngine(on)
+  windowsRepo(on, [])
+  const seen: Spawned[] = []
+  on('process.spawn', async function* (_, e) {
+    seen.push(e as unknown as Spawned)
+    throw new Error('stop')
+  })
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build it', effort: 'persistent', cwd: 'D:/r/app' })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'review', effort: 'xhigh', cwd: 'D:/r/app' })
+  for (let i = 0; i < 40 && seen.length < 2; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  const [persistent, other] = seen.map(one => one.input ?? '')
+  expect(persistent).toContain('A persistent run needs an explicit definition of done and a way to verify it')
+  expect(persistent).toContain("Work to this brief's finish line")
+  expect(other).not.toContain('A persistent run needs')
+  expect(other).toContain("Work to this brief's finish line")
+})
+
 test('a write run can stay in place, and a read run never gets a worktree', async ($, on) => {
   stubEngine(on)
   const gitCalls: string[][] = []
@@ -575,6 +596,11 @@ test('a write run can stay in place, and a read run never gets a worktree', asyn
   expect(seen[0]?.argv.at(-1)).not.toContain('yield_time_ms')
   expect(seen[1]?.input).toContain('long yield_time_ms, 30000 or more')
   expect(seen[1]?.input).not.toContain('read line ranges')
+  for (const brief of [seen[0]?.argv.at(-1), seen[1]?.input]) {
+    expect(brief).toContain("Work to this brief's finish line")
+    expect(brief).toContain('do not edit that check')
+    expect(brief).not.toContain('A persistent run needs an explicit definition of done')
+  }
   const settings = JSON.parse(seen[0]?.argv[seen[0].argv.indexOf('--settings') + 1] ?? '{}')
   expect(settings.permissions.allow).toEqual(['read_file(D:/r/app)', 'read_file(C:/u/.agents/skills)', 'read_file(C:/u/.gemini/skills)', 'read_file(C:/u/.gemini/config/skills)', 'read_file(C:/u/.gemini/config/plugins)'])
   expect(seen[1]?.argv).toContain('windows.sandbox="mxc"')

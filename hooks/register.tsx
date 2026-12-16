@@ -280,6 +280,7 @@ const launchNote = (
   shell: string | undefined,
   project: Project = {},
   earlier?: { id: string; access: Access },
+  effort = '',
 ) => {
   const lines: string[] = []
   if (earlier) {
@@ -312,6 +313,12 @@ const launchNote = (
     )
     lines.push('Search before you read and read line ranges, not whole files, and skip generated, minified, vendored and build-output files unless this brief names them.')
     if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
+  }
+  lines.push(
+    "Work to this brief's finish line: the result, what must not change, the check that proves it is done and the evidence to print; do not edit that check, and if the brief gives a time or plan-percent budget, plan within it and stop to report before you exceed it.",
+  )
+  if (effort === 'persistent') {
+    lines.push('A persistent run needs an explicit definition of done and a way to verify it: if this brief lacks either, state the one you assume at the start.')
   }
   lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
   return `${runMark(id)} ${lines.join(' ')}\n\n`
@@ -881,7 +888,7 @@ export const register: Register = (on, options) => {
       throw err
     })
 
-    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier) + prompt
+    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier, effort) + prompt
     const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
