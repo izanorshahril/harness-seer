@@ -44,7 +44,7 @@ export type Run = {
   cwd?: string
   /** The earlier run whose conversation this one continues. Never shared. */
   resumes?: string
-  /** When its conversation last sent a request, from its log's modified time; its prompt cache ages from here. */
+  /** When its conversation last sent a request, from its log's last timestamp (its modified time for a log over 4 MiB); its prompt cache ages from here. */
   lastRequestAt?: number
 }
 
