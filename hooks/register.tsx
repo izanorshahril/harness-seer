@@ -11,6 +11,7 @@ import {
   applyEnds,
   applyTabs,
   cacheStateOf,
+  withChangedSettings,
   claimTabsByTitle,
   conversationOf,
   asSharedSession,
@@ -485,13 +486,22 @@ const noteLogs = async ($: EngineInterface, run: Run) => {
 
 const logPath = (kind: Kind, home: string, name: string) => (kind === 'codex' ? `${codexSessions(home)}/${name}` : agyTranscript(home, name))
 
-/** When a run's log last changed: its conversation's last request, read from the folder listing so no log is opened. */
-const logModifiedAt = async ($: EngineInterface, kind: Kind, home: string, name: string): Promise<number | undefined> => {
+/**
+ * When a conversation last sent a request: the last time its log records. A log over 4 MiB is not read, so its
+ * modified time stands in, which on Windows can lag a Codex rollout's last write by many minutes while it is open.
+ */
+const lastRequestOf = async ($: EngineInterface, kind: Kind, home: string, name: string): Promise<number | undefined> => {
   const path = logPath(kind, home, name)
   const cut = path.lastIndexOf('/')
   const file = path.slice(cut + 1)
   const entry = (await $.fs.list(path.slice(0, cut)).catch(() => [])).find(one => one.kind === 'file' && one.name === file)
-  return entry && Number.isFinite(entry.mtimeMs) && entry.mtimeMs > 0 ? entry.mtimeMs : undefined
+  if (!entry) return undefined
+  if (entry.size < 4_000_000) {
+    const text = await $.fs.read(path).catch(() => '')
+    const at = (kind === 'codex' ? codexLogUsage(text) : agyLogUsage(text))?.lastAt
+    if (at) return at
+  }
+  return Number.isFinite(entry.mtimeMs) && entry.mtimeMs > 0 ? entry.mtimeMs : undefined
 }
 
 /**
@@ -501,7 +511,7 @@ const logModifiedAt = async ($: EngineInterface, kind: Kind, home: string, name:
 const withLastRequest = async ($: EngineInterface, run: Run): Promise<Run> => {
   if ((run.kind !== 'codex' && run.kind !== 'agy') || !run.logId) return run
   const home = await homeOf($).catch(() => undefined)
-  const at = home ? await logModifiedAt($, run.kind, home, run.logId) : undefined
+  const at = home ? await lastRequestOf($, run.kind, home, run.logId).catch(() => undefined) : undefined
   if (at === undefined || at <= (run.lastRequestAt ?? 0)) return run
   await patchRun($, run.id, { lastRequestAt: at }).catch(() => undefined)
   return { ...run, lastRequestAt: at }
@@ -563,7 +573,8 @@ const syncUsageOnce = async ($: EngineInterface) => {
       if (!name || !usage) continue
       const found = usage
       const logId = name
-      const lastRequestAt = await logModifiedAt($, run.kind, home, logId).catch(() => undefined)
+      // A follow-up's part of the log ends at its own last request, which is the conversation's latest too.
+      const lastRequestAt = Math.max(found.lastAt ?? 0, run.lastRequestAt ?? 0)
       await patchRun($, run.id, {
         logId,
         ...(lastRequestAt ? { lastRequestAt } : {}),
@@ -864,11 +875,14 @@ export const register: Register = (on, options) => {
 
     const now = await $.clock.now()
     // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
-    const cache = earlier ? cacheStateOf(earlier, now) : undefined
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     const model = input.model ?? saved(earlier?.model)
     const effort = input.effort ?? saved(earlier?.effort)
+    // A change of effort or model costs the cache on both CLIs, a change of access does not (README, Follow-ups).
+    const changed = earlier ? [...(model !== saved(earlier.model) ? ['model'] : []), ...(effort !== saved(earlier.effort) ? ['effort'] : [])] : []
+    const warmth = earlier ? cacheStateOf(earlier, now) : undefined
+    const cache = earlier && warmth ? withChangedSettings(warmth, earlier.id, changed) : undefined
     const title = (input.title ?? prompt.split('\n')[0] ?? '').slice(0, 80)
     // Placed before the row exists, so a refused worktree leaves no failed row behind.
     const place: Place = earlier

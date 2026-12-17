@@ -920,13 +920,13 @@ test('codex and agy logs give a run its tokens, cached share and model', () => {
     '{"timestamp":"2026-11-08T01:46:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":1000,"cached_input_tokens":100}}}}',
     '{"timestamp":"2026-11-08T01:47:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":30543,"cached_input_tokens":7296}}}}',
   ].join('\n')
-  expect(codexLogUsage(codex)).toEqual({ startedAt: Date.parse('2026-11-08T01:45:27.997Z'), tokens: 30543, cached: 7296, model: 'gpt-6.1-sol', effort: 'high' })
+  expect(codexLogUsage(codex)).toEqual({ startedAt: Date.parse('2026-11-08T01:45:27.997Z'), lastAt: Date.parse('2026-11-08T01:47:00.000Z'), tokens: 30543, cached: 7296, model: 'gpt-6.1-sol', effort: 'high' })
   const agy = [
     '{"step_index":0,"type":"USER_INPUT","created_at":"2026-11-08T00:41:11Z"}',
     '{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-08T00:41:11Z","input_tokens":9678,"cache_read_tokens":0,"output_tokens":49}',
     '{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-11-08T00:41:20Z","input_tokens":3755,"cache_read_tokens":7418,"output_tokens":99}',
   ].join('\n')
-  expect(agyLogUsage(agy)).toEqual({ startedAt: Date.parse('2026-11-08T00:41:11Z'), tokens: 9678 + 49 + 3755 + 7418 + 99, cached: 7418 })
+  expect(agyLogUsage(agy)).toEqual({ startedAt: Date.parse('2026-11-08T00:41:11Z'), lastAt: Date.parse('2026-11-08T00:41:20Z'), tokens: 9678 + 49 + 3755 + 7418 + 99, cached: 7418 })
 })
 
 test('a background codex run claims the log that appeared after it, not an older one', async ($, on) => {
@@ -1108,8 +1108,8 @@ test('a run that cannot be continued says why', () => {
 const resumeHost = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   const seen: Spawned[] = []
   const notices: string[] = []
-  // `now` is the clock; each log was last written at `written`, as its folder listing reports.
-  const host = { seen, notices, hold: false, gone: new Set<string>(), gitCalls: [] as string[][], now: 1_760_000_000_000, written: 1_760_000_000_000 }
+  // `now` is the clock.
+  const host = { seen, notices, hold: false, gone: new Set<string>(), gitCalls: [] as string[][], now: 1_760_000_000_000 }
   stubEngine(on, () => host.now)
   windowsRepo(on, host.gitCalls)
   const logs = new Map<string, string>()
@@ -1124,7 +1124,7 @@ const resumeHost = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
     const names = path.endsWith('/.system_generated/logs')
       ? ['transcript.jsonl']
       : [...logs.keys()].filter(one => (path.endsWith('/brain') ? !one.endsWith('.jsonl') : path.endsWith(folder) && one.endsWith('.jsonl')))
-    return { value: names.map(name => ({ name, kind: name.endsWith('.jsonl') ? 'file' : 'dir', size: 10, mtimeMs: host.written, isLink: false })) as never }
+    return { value: names.map(name => ({ name, kind: name.endsWith('.jsonl') ? 'file' : 'dir', size: 10, mtimeMs: 1, isLink: false })) as never }
   })
   on('fs.read', (_, e) => {
     const path = norm((e as { path: string }).path)
@@ -1221,7 +1221,7 @@ test('a follow-up is told whether the earlier run\'s prompt cache is likely stil
   const host = resumeHost(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   for (const [harness, model, window] of [['codex', 'm1', 30], ['agy', 'claude-opus-5-5', 5]] as const) {
-    host.now = host.written = 1_760_000_000_000
+    host.now = 1_760_000_000_000
     const call = { tool: 'mcp__harness-seer__run', harness } as const
     const ends = host.notices.length + 1
     const first = JSON.parse(String((await $.tool.call({ ...call, prompt: 'go', cwd: 'D:/r/app', model })).result))
@@ -1229,16 +1229,23 @@ test('a follow-up is told whether the earlier run\'s prompt cache is likely stil
     expect(host.notices.at(-1)).toContain(`within about ${window} min, while its prompt cache is likely warm`)
     const result = async () => JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: first.id })).result)) as Run & { cache: CacheState }
     const warm = await result()
-    expect([warm.lastRequestAt, warm.cache.likelyWarm, warm.cache.windowMinutes]).toEqual([host.written, true, window])
+    // The last time the log records (the token total for Codex, the brief for Agy), not its modified time.
+    const logged = harness === 'codex' ? Date.parse('2025-10-09T08:54:00.000Z') : 1_760_000_001_000
+    expect([warm.lastRequestAt, warm.cache.likelyWarm, warm.cache.windowMinutes]).toEqual([logged, true, window])
+    // Warm, but a new effort re-reads the conversation uncached all the same.
+    const louder = JSON.parse(String((await $.tool.call({ ...call, prompt: 'why', resume: first.id, effort: 'xhigh' })).result))
+    expect(louder.cache.likelyWarm).toBe(false)
+    expect(louder.note).toContain('effort differ')
+    await settle(() => host.notices.length > ends)
     // The log was written once, then left idle past the window.
-    host.now += (window + 10) * 60_000
+    host.now = logged + (window + 10) * 60_000
     const cold = await result()
     expect([cold.cache.likelyWarm, cold.cache.idleMinutes]).toEqual([false, window + 10])
     expect(cold.cache.advice).toContain('uncached')
     const second = JSON.parse(String((await $.tool.call({ ...call, prompt: 'more', resume: first.id })).result))
     expect(second.cache).toEqual({ likelyWarm: false, idleMinutes: window + 10, windowMinutes: window })
     expect(second.note).toContain('send the whole conversation again uncached')
-    await settle(() => host.notices.length > ends)
+    await settle(() => host.notices.length > ends + 1)
   }
 })
 

@@ -191,8 +191,9 @@ export type CacheState = { lastRequestAt: number; idleMinutes: number; windowMin
  */
 export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRequestAt' | 'endedAt'>, now: number): CacheState | undefined => {
   const window = cacheWindowMs(run.kind, run.model)
-  const last = run.lastRequestAt ?? run.endedAt
-  if (window === undefined || last === undefined || run.state === 'running') return undefined
+  // The later of the two: the process ends just after its last request, and a later resume moves the log on.
+  const last = Math.max(run.lastRequestAt ?? 0, run.endedAt ?? 0)
+  if (window === undefined || last === 0 || run.state === 'running') return undefined
   const idle = Math.max(0, now - last)
   const idleMinutes = Math.floor(idle / 60_000)
   const windowMinutes = Math.round(window / 60_000)
@@ -202,6 +203,16 @@ export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRe
     : `Its last request was ${idleMinutes} min ago, past the about ${windowMinutes} min its cache likely lasts: a resume would send the whole conversation again uncached, so a new run with what it needs in the brief costs less.`
   return { lastRequestAt: last, idleMinutes, windowMinutes, likelyWarm, advice }
 }
+
+/** A cache state for a resume that changes the effort or model: the next call re-reads the conversation uncached. */
+export const withChangedSettings = (state: CacheState, earlierId: string, changed: readonly string[]): CacheState =>
+  changed.length === 0
+    ? state
+    : {
+        ...state,
+        likelyWarm: false,
+        advice: `The ${changed.join(' and ')} differ from run ${earlierId}'s, so the next call re-reads the whole conversation uncached whatever its age; keep them to reuse the cache.`,
+      }
 
 export type TaskEnd = { taskId: string; state: RunState; summary: string }
 
@@ -610,13 +621,14 @@ export const redact = (text: string): string =>
     .replace(/…(?:\s*…)+/g, '…')
 
 /** What a harness's own log says a run used: tokens in all, the cached share, and the model it ran. */
-export type LogUsage = { startedAt?: number; tokens: number; cached: number; model?: string; effort?: string }
+export type LogUsage = { startedAt?: number; lastAt?: number; tokens: number; cached: number; model?: string; effort?: string }
 
 const lines = (text: string) => text.split('\n').filter(line => line.trim().startsWith('{'))
 
 /** A Codex session log (`~/.codex/sessions/.../rollout-*.jsonl`): its start, last token totals and model. */
 export const codexLogUsage = (text: string): LogUsage | undefined => {
   let startedAt: number | undefined
+  let lastAt: number | undefined
   let model: string | undefined
   let effort: string | undefined
   let tokens = 0
@@ -624,9 +636,12 @@ export const codexLogUsage = (text: string): LogUsage | undefined => {
   for (const line of lines(text)) {
     try {
       const row = JSON.parse(line) as { timestamp?: unknown; type?: unknown; payload?: Record<string, unknown> }
-      if (startedAt === undefined && typeof row.timestamp === 'string') {
+      if (typeof row.timestamp === 'string') {
         const at = Date.parse(row.timestamp)
-        if (Number.isFinite(at)) startedAt = at
+        if (Number.isFinite(at)) {
+          startedAt ??= at
+          lastAt = at
+        }
       }
       const payload = row.payload ?? {}
       // A resumed conversation may change both: the latest turn's are the ones in use.
@@ -646,20 +661,24 @@ export const codexLogUsage = (text: string): LogUsage | undefined => {
       // A line cut off while Codex writes it.
     }
   }
-  return startedAt === undefined ? undefined : { startedAt, tokens, cached, model, effort }
+  return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached, model, effort }
 }
 
 /** An Agy conversation transcript (`brain/<id>/.system_generated/logs/transcript.jsonl`): its start and summed tokens. */
 export const agyLogUsage = (text: string): LogUsage | undefined => {
   let startedAt: number | undefined
+  let lastAt: number | undefined
   let tokens = 0
   let cached = 0
   for (const line of lines(text)) {
     try {
       const step = JSON.parse(line) as { created_at?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; output_tokens?: unknown }
-      if (startedAt === undefined && typeof step.created_at === 'string') {
+      if (typeof step.created_at === 'string') {
         const at = Date.parse(step.created_at)
-        if (Number.isFinite(at)) startedAt = at
+        if (Number.isFinite(at)) {
+          startedAt ??= at
+          lastAt = at
+        }
       }
       const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
       const read = num(step.cache_read_tokens)
@@ -669,7 +688,7 @@ export const agyLogUsage = (text: string): LogUsage | undefined => {
       // A step cut off while Agy writes it.
     }
   }
-  return startedAt === undefined ? undefined : { startedAt, tokens, cached }
+  return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached }
 }
 
 /** How a run's brief starts. Both CLIs log it, so a log with it is that run's and no other's. */
