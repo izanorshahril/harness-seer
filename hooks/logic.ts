@@ -191,8 +191,8 @@ export type CacheState = { lastRequestAt: number; idleMinutes: number; windowMin
  */
 export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRequestAt' | 'endedAt'>, now: number): CacheState | undefined => {
   const window = cacheWindowMs(run.kind, run.model)
-  // The later of the two: the process ends just after its last request, and a later resume moves the log on.
-  const last = Math.max(run.lastRequestAt ?? 0, run.endedAt ?? 0)
+  // The log's last request; the process end only when none is known, since a run that fails sends nothing.
+  const last = run.lastRequestAt ?? run.endedAt ?? 0
   if (window === undefined || last === 0 || run.state === 'running') return undefined
   const idle = Math.max(0, now - last)
   const idleMinutes = Math.floor(idle / 60_000)

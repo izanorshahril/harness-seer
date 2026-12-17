@@ -63,6 +63,7 @@ It is a new run with its own id and row; its record names the earlier one as `re
 
 - It keeps the earlier run's folder (its worktree and branch too), access, model and effort. `access`, `model` and `effort` can be changed; `cwd` and `worktree` are refused.
 - With `access: "write"`, a resumed run edits the folder it worked in, in place, which for a read run is usually your checkout, not a new worktree.
+- An Agy model named with its effort, such as `gemini-4-hydrogen-high`, takes no other effort: the CLI exits before any request, so the `run` tool refuses the pair and names the model to pass instead.
 - Keep the effort, and Agy's model, the same. Measured on both CLIs, a change of access kept the prompt cache, while a change of effort made the next call re-read the whole conversation uncached. On Codex 0.178.0 (2026-12-17), a change from medium to high on gpt-6-luna kept it (98% cached), so on Codex this may depend on the version.
 - Every call re-sends the whole conversation, cached or not, which is why fixes go to a new run (see the costs below).
 - It starts with the limits of its access, set as on a first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.

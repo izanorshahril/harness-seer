@@ -879,9 +879,14 @@ export const register: Register = (on, options) => {
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     // "default" is no model name: it means the CLI's own choice, or the earlier run's on a follow-up, and never reaches argv.
     const model = saved(input.model) || saved(earlier?.model)
-    const effort = saved(input.effort) || saved(earlier?.effort)
+    const wanted = saved(input.effort) || saved(earlier?.effort)
     // Persistent mode is Codex's alone; Agy would end the run with an error after its row and worktree exist.
-    if (kind === 'agy' && effort === 'persistent') return { deny: 'effort "persistent" is for Codex with gpt-6.3-astra only; Agy has no persistent mode.' }
+    if (kind === 'agy' && wanted === 'persistent') return { deny: 'effort "persistent" is for Codex with gpt-6.3-astra only; Agy has no persistent mode.' }
+    // An Agy model named with its effort (gemini-4-hydrogen-high) takes no other --effort: the CLI exits before any request.
+    const named = kind === 'agy' ? /-(minimal|low|medium|high|xhigh|max)$/i.exec(model)?.[1]?.toLowerCase() : undefined
+    if (named && wanted && wanted.toLowerCase() !== named)
+      return { deny: `Agy model ${model} already sets effort ${named}. For effort ${wanted}, pass model "${model.slice(0, -named.length)}${wanted}" with no effort.` }
+    const effort = named ? '' : wanted
     // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
     // A change of model costs the cache, and so does one of effort on Agy and at times on Codex; access does not (README, Follow-ups).
     const changed = earlier ? [...(model !== saved(earlier.model) ? ['model'] : []), ...(effort !== saved(earlier.effort) ? ['effort'] : [])] : []
@@ -1001,7 +1006,9 @@ export const register: Register = (on, options) => {
           const ended = (await read($, runs)).find(one => one.id === id)
           const cache = ended ? cacheStateOf(await withLastRequest($, ended), await $.clock.now()) : undefined
           const window = cache ? ` within about ${cache.windowMinutes} min, while its prompt cache is likely warm` : ''
-          const again = ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less. To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
+          const fix = ` To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
+          // Only a finished run has an answer to ask about; a failed one may have sent no request at all.
+          const again = state === 'done' ? ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less.${fix}` : fix
           await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.${again}` })
         }
       } catch {

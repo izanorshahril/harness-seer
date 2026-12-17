@@ -393,7 +393,11 @@ test('a run tool whose program cannot start ends failed', async ($, on) => {
   on('process.spawn', async function* () {
     throw new Error('ENOENT codex')
   })
-  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }))
+  const notices: string[] = []
+  on('prompt.submit', (_, e) => {
+    notices.push((e as { text: string }).text)
+    return { text: (e as { text: string }).text }
+  })
   on('ui.toast', () => ({ value: undefined }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'review' })
@@ -404,6 +408,10 @@ test('a run tool whose program cannot start ends failed', async ($, on) => {
     state = (JSON.parse(String(ran.result)) as { state: string }[])[0]?.state ?? ''
   }
   expect(state).toBe('failed')
+  // A run that failed has no answer to resume for.
+  for (let i = 0; i < 40 && notices.length === 0; i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  expect(notices.at(-1)).toContain('ended: failed')
+  expect(notices.at(-1)).not.toContain('resume:')
 })
 
 test('the run tool picks sandbox flags by access', async ($, on) => {
@@ -1210,6 +1218,8 @@ test('a prompt cache is likely warm for 30 min on Codex, 15 on Agy Gemini and 5 
   expect([idle('agy', 'claude-opus-5-5-high', 4)?.likelyWarm, idle('agy', 'Claude Opus', 5)?.likelyWarm]).toEqual([true, false])
   // The log's last write wins over the process end: a later resume or a hand-run CLI may have gone on.
   expect(idle('codex', 'm', 40, at + 20 * 60_000)).toMatchObject({ likelyWarm: true, idleMinutes: 20, lastRequestAt: at + 20 * 60_000 })
+  // A request logged before a failed end: the cache ages from the request, not the end.
+  expect(idle('codex', 'm', 25, at - 20 * 60_000)).toMatchObject({ likelyWarm: false, idleMinutes: 45 })
   expect(idle('codex', 'm', 10)?.advice).toContain('about 20 more min')
   expect(idle('codex', 'm', 45)?.advice).toContain('45 min ago, past the about 30 min')
   expect(idle('claude', 'opus', 1)).toBeUndefined()
@@ -1297,9 +1307,16 @@ test('persistent mode reaches Codex and a follow-up keeps it, but Agy is refused
   const runs = String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)
   const agy = await $.tool.call({ ...call, harness: 'agy', access: 'write', cwd: 'D:/r/app' })
   expect(agy.deny).toContain('Codex with gpt-6.3-astra only')
+  // An Agy model that names its effort refuses another one, and a matching one is not passed twice.
+  const clash = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'agy', prompt: 'go', model: 'gemini-4-hydrogen-high', effort: 'medium', cwd: 'D:/r/app' })
+  expect(clash.deny).toContain('pass model "gemini-4-hydrogen-medium" with no effort')
   expect(host.seen.length).toBe(2)
   expect(host.gitCalls.filter(argv => argv[1] === 'worktree').length).toBe(trees)
   expect(String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)).toBe(runs)
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'agy', prompt: 'go', model: 'gemini-4-hydrogen-high', effort: 'high', cwd: 'D:/r/app' })
+  await settle(() => host.notices.length > 2)
+  expect(host.seen[2]?.argv).toContain('gemini-4-hydrogen-high')
+  expect(host.seen[2]?.argv).not.toContain('--effort')
 })
 
 test('a follow-up that would change the folder or the conversation is refused', async ($, on) => {
