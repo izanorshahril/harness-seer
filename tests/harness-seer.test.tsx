@@ -1232,10 +1232,11 @@ test('a follow-up is told whether the earlier run\'s prompt cache is likely stil
     // The last time the log records (the token total for Codex, the brief for Agy), not its modified time.
     const logged = harness === 'codex' ? Date.parse('2025-10-09T08:54:00.000Z') : 1_760_000_001_000
     expect([warm.lastRequestAt, warm.cache.likelyWarm, warm.cache.windowMinutes]).toEqual([logged, true, window])
-    // Warm, but a new effort re-reads the conversation uncached all the same.
+    // Warm: a new effort re-reads the conversation uncached on Agy, while on Codex it has done both, so only a caution.
     const louder = JSON.parse(String((await $.tool.call({ ...call, prompt: 'why', resume: first.id, effort: 'xhigh' })).result))
-    expect(louder.cache.likelyWarm).toBe(false)
-    expect(louder.note).toContain('effort differ')
+    expect(louder.cache.likelyWarm).toBe(harness === 'codex')
+    expect(louder.note).toContain('The effort differs from run')
+    expect(louder.note).toContain(harness === 'codex' ? 'keep the effort the same to be sure' : 'uncached whatever its age')
     await settle(() => host.notices.length > ends)
     // "default" keeps the earlier model rather than reaching the CLI as a name, so the cache stays likely warm.
     const same = JSON.parse(String((await $.tool.call({ ...call, prompt: 'and', resume: first.id, model: 'default' })).result))

@@ -204,15 +204,18 @@ export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRe
   return { lastRequestAt: last, idleMinutes, windowMinutes, likelyWarm, advice }
 }
 
-/** A cache state for a resume that changes the effort or model: the next call re-reads the conversation uncached. */
-export const withChangedSettings = (state: CacheState, earlierId: string, changed: readonly string[]): CacheState =>
-  changed.length === 0
-    ? state
-    : {
-        ...state,
-        likelyWarm: false,
-        advice: `The ${changed.join(' and ')} differ from run ${earlierId}'s, so the next call re-reads the whole conversation uncached whatever its age; keep them to reuse the cache.`,
-      }
+/**
+ * A cache state for a resume that changes the effort or model. A new model, or a new effort on Agy, re-reads the
+ * conversation uncached. A new effort alone on Codex has both dropped the cache (0.177.0) and kept it (0.178.0), so it
+ * only adds a caution to the age-based estimate.
+ */
+export const withChangedSettings = (state: CacheState, earlierId: string, changed: readonly string[], kind: Kind): CacheState => {
+  if (changed.length === 0) return state
+  const differ = `The ${changed.join(' and ')} ${changed.length > 1 ? 'differ' : 'differs'} from run ${earlierId}'s`
+  if (kind === 'codex' && changed.every(one => one === 'effort'))
+    return { ...state, advice: `${state.advice} ${differ}: on Codex that has both kept and dropped the cache, so keep the effort the same to be sure.` }
+  return { ...state, likelyWarm: false, advice: `${differ}, so the next call re-reads the whole conversation uncached whatever its age; keep them to reuse the cache.` }
+}
 
 export type TaskEnd = { taskId: string; state: RunState; summary: string }
 
