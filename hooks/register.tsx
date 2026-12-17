@@ -877,8 +877,9 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
-    const model = input.model ?? saved(earlier?.model)
-    const effort = input.effort ?? saved(earlier?.effort)
+    // "default" is no model name: it means the CLI's own choice, or the earlier run's on a follow-up, and never reaches argv.
+    const model = saved(input.model) || saved(earlier?.model)
+    const effort = saved(input.effort) || saved(earlier?.effort)
     // Persistent mode is Codex's alone; Agy would end the run with an error after its row and worktree exist.
     if (kind === 'agy' && effort === 'persistent') return { deny: 'effort "persistent" is for Codex with gpt-6.3-astra only; Agy has no persistent mode.' }
     // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.

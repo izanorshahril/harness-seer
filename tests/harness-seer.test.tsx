@@ -1237,6 +1237,11 @@ test('a follow-up is told whether the earlier run\'s prompt cache is likely stil
     expect(louder.cache.likelyWarm).toBe(false)
     expect(louder.note).toContain('effort differ')
     await settle(() => host.notices.length > ends)
+    // "default" keeps the earlier model rather than reaching the CLI as a name, so the cache stays likely warm.
+    const same = JSON.parse(String((await $.tool.call({ ...call, prompt: 'and', resume: first.id, model: 'default' })).result))
+    expect(same.cache.likelyWarm).toBe(true)
+    expect(host.seen.at(-1)?.argv).not.toContain('default')
+    await settle(() => host.notices.length > ends + 1)
     // The log was written once, then left idle past the window.
     host.now = logged + (window + 10) * 60_000
     const cold = await result()
@@ -1245,7 +1250,7 @@ test('a follow-up is told whether the earlier run\'s prompt cache is likely stil
     const second = JSON.parse(String((await $.tool.call({ ...call, prompt: 'more', resume: first.id })).result))
     expect(second.cache).toEqual({ likelyWarm: false, idleMinutes: window + 10, windowMinutes: window })
     expect(second.note).toContain('send the whole conversation again uncached')
-    await settle(() => host.notices.length > ends + 1)
+    await settle(() => host.notices.length > ends + 2)
   }
 })
 
