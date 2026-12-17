@@ -2,7 +2,7 @@
 
 Researched 2026-12-17.
 Goal: track runs well enough that a follow-up reuses its prompt cache instead of paying to send the whole context again.
-Nothing here is built yet; the table lists what the owner can choose from.
+Items 1 and 2 are built (see the README's Follow-ups section); the rest wait for the owner.
 
 ## Proposal
 
@@ -68,7 +68,7 @@ These are counts, not a controlled test, and the buckets from 10 minutes up are 
 ## What harness-seer records today
 
 - Per run: `startedAt`, `endedAt`, `logId`, `tokens`, `cached`, `model` and `effort`, all from the run's own log, plus `resumes` on a follow-up. `elapsed` is computed from these.
-- Missing: the time of the last request, a cache-warm estimate, and usage percent when a run starts or ends.
+- Since items 1 and 2: `lastRequestAt` and a cache-warm estimate. Still missing: usage percent when a run starts or ends.
 - Plan quota is read only for the pane: Codex `rate_limits` from the newest session log, and Agy `/usage` every 5 minutes.
 
 ## sessionlore overlap

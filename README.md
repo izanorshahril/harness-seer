@@ -15,7 +15,7 @@ The code and icons are written here; none is copied from savvy-progress, and the
 
 ## Status
 
-Validation and 61 tests pass against the engine's test harness, using stubbed engine responses.
+Validation and 63 tests pass against the engine's test harness, using stubbed engine responses.
 It has not yet run in a live session, so check these first, then install it for all sessions:
 
 1. Start a session with `claude --plugin-dir ./harness-seer` from the folder that holds your clone.
@@ -68,6 +68,8 @@ It is a new run with its own id and row; its record names the earlier one as `re
 - The conversation is found by the run id in its own log, never by "most recent". When it is not certain, the call is refused and no new conversation is started.
 - It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
 - Tokens show only the follow-up's own use, not the whole conversation's.
+- Resume within the prompt cache's likely warm window. Past it, the whole conversation is sent again uncached, and a new run with what it needs in the brief costs less. The window counts from the conversation's last request, read from its log's modified time (`lastRequestAt` on the run). It is about 30 minutes for Codex (OpenAI's default), about 15 minutes for Agy on Gemini (measured on local logs; Google documents none), and 5 minutes for Agy on Claude models (Anthropic's default). These are estimates, since providers may evict a cache sooner or keep it longer; see [docs/cache-reuse.md](docs/cache-reuse.md).
+- The end notice gives the window. `result` on an ended run adds `cache` (`likelyWarm`, `idleMinutes`, `windowMinutes`, `advice`). A `run` call with `resume` adds `cache` to its start result too, and its note says when the resume will send the conversation uncached; it still runs.
 
 Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a resumed run:
 

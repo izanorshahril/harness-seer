@@ -10,6 +10,7 @@ import {
   agyLogUsage,
   applyEnds,
   applyTabs,
+  cacheStateOf,
   claimTabsByTitle,
   conversationOf,
   asSharedSession,
@@ -347,7 +348,8 @@ const earlierOf = async (
   if (!(await has(run.cwd))) return { deny: `The folder of run ${id} is gone: ${run.cwd}. Start a new run.` }
   const home = await homeOf($)
   if (!home || !(await has(logPath(kind, home, run.logId)))) return { deny: `The conversation of run ${id} is no longer on disk. Start a new run.` }
-  return { run: { ...run, access: run.access, cwd: run.cwd, logId: run.logId }, conversation }
+  const fresh = await withLastRequest($, run)
+  return { run: { ...fresh, access: run.access, cwd: run.cwd, logId: run.logId }, conversation }
 }
 
 const newId = (kind: Kind, now: number) => {
@@ -483,6 +485,28 @@ const noteLogs = async ($: EngineInterface, run: Run) => {
 
 const logPath = (kind: Kind, home: string, name: string) => (kind === 'codex' ? `${codexSessions(home)}/${name}` : agyTranscript(home, name))
 
+/** When a run's log last changed: its conversation's last request, read from the folder listing so no log is opened. */
+const logModifiedAt = async ($: EngineInterface, kind: Kind, home: string, name: string): Promise<number | undefined> => {
+  const path = logPath(kind, home, name)
+  const cut = path.lastIndexOf('/')
+  const file = path.slice(cut + 1)
+  const entry = (await $.fs.list(path.slice(0, cut)).catch(() => [])).find(one => one.kind === 'file' && one.name === file)
+  return entry && Number.isFinite(entry.mtimeMs) && entry.mtimeMs > 0 ? entry.mtimeMs : undefined
+}
+
+/**
+ * A run with its last request brought up to date from its log, which a later resume, or the CLI used by hand,
+ * may have gone on writing. The newer time is kept on the row.
+ */
+const withLastRequest = async ($: EngineInterface, run: Run): Promise<Run> => {
+  if ((run.kind !== 'codex' && run.kind !== 'agy') || !run.logId) return run
+  const home = await homeOf($).catch(() => undefined)
+  const at = home ? await logModifiedAt($, run.kind, home, run.logId) : undefined
+  if (at === undefined || at <= (run.lastRequestAt ?? 0)) return run
+  await patchRun($, run.id, { lastRequestAt: at }).catch(() => undefined)
+  return { ...run, lastRequestAt: at }
+}
+
 /** A run's usage from a log. A run of the `run` tool must find its own brief there; others go by the log's start. */
 const readUsage = async ($: EngineInterface, run: Run, home: string, name: string) => {
   const { kind } = run
@@ -539,8 +563,10 @@ const syncUsageOnce = async ($: EngineInterface) => {
       if (!name || !usage) continue
       const found = usage
       const logId = name
+      const lastRequestAt = await logModifiedAt($, run.kind, home, logId).catch(() => undefined)
       await patchRun($, run.id, {
         logId,
+        ...(lastRequestAt ? { lastRequestAt } : {}),
         tokens: found.tokens || run.tokens,
         cached: found.cached,
         ...(found.model && (!run.model || run.model === 'default') ? { model: found.model } : {}),
@@ -736,7 +762,7 @@ export const register: Register = (on, options) => {
       name: 'run',
       isDeferred: false,
       description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Keep its model and effort: changing either makes it re-read the whole conversation uncached. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: changing either makes it re-read the whole conversation uncached. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -837,6 +863,8 @@ export const register: Register = (on, options) => {
     const access: Access = asked ?? earlier?.access ?? 'read'
 
     const now = await $.clock.now()
+    // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
+    const cache = earlier ? cacheStateOf(earlier, now) : undefined
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     const model = input.model ?? saved(earlier?.model)
@@ -952,7 +980,10 @@ export const register: Register = (on, options) => {
           const where = place.worktree
             ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there.`
             : ''
-          const again = ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}". To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
+          const ended = (await read($, runs)).find(one => one.id === id)
+          const cache = ended ? cacheStateOf(await withLastRequest($, ended), await $.clock.now()) : undefined
+          const window = cache ? ` within about ${cache.windowMinutes} min, while its prompt cache is likely warm` : ''
+          const again = ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less. To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
           await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.${again}` })
         }
       } catch {
@@ -961,7 +992,17 @@ export const register: Register = (on, options) => {
     })()
 
     const where = place.worktree ? { worktree: place.worktree, branch: place.branch } : { cwd: place.cwd ?? '(session cwd)' }
-    return { result: JSON.stringify({ id, state: 'running', ...(earlier ? { resumes: earlier.id } : {}), ...where, note: `Started. Read it later with ${RESULT_TOOL}.` }) }
+    const cacheNote = cache ? ` Earlier run: ${cache.likelyWarm ? `its cache was likely warm (last request ${cache.idleMinutes} min ago).` : cache.advice}` : ''
+    return {
+      result: JSON.stringify({
+        id,
+        state: 'running',
+        ...(earlier ? { resumes: earlier.id } : {}),
+        ...where,
+        ...(cache ? { cache: { likelyWarm: cache.likelyWarm, idleMinutes: cache.idleMinutes, windowMinutes: cache.windowMinutes } } : {}),
+        note: `Started. Read it later with ${RESULT_TOOL}.${cacheNote}`,
+      }),
+    }
   }).catch(() => ({ deny: 'harness-seer: the run tool failed to start.' }))
 
   on('tool.call', { tool: RESULT_TOOL }, async ($, e) => {
@@ -977,9 +1018,11 @@ export const register: Register = (on, options) => {
         ),
       }
     }
-    const run = list.find(one => one.id === id)
-    if (!run) return { deny: `No run has id ${id}.` }
-    return { result: JSON.stringify({ ...run, elapsed: elapsed(run, now) }, null, 1) }
+    const found = list.find(one => one.id === id)
+    if (!found) return { deny: `No run has id ${id}.` }
+    const run = await withLastRequest($, found)
+    const cache = run.source === 'tool' ? cacheStateOf(run, now) : undefined
+    return { result: JSON.stringify({ ...run, elapsed: elapsed(run, now), ...(cache ? { cache } : {}) }, null, 1) }
   }).catch(() => ({ deny: 'harness-seer: the result tool failed.' }))
 
   // Every background task shows, named or not, so this pane and the tasks list agree.

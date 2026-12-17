@@ -171,6 +171,38 @@ export const elapsed = (run: Pick<Run, 'startedAt' | 'endedAt'>, now: number): s
   return `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
 }
 
+// How long a prompt cache likely stays warm after a conversation's last request (docs/cache-reuse.md): OpenAI's
+// 30-minute default for Codex; for Agy, about 15 minutes on Gemini (measured, not documented) and Anthropic's
+// 5-minute default on Claude models. Providers may evict sooner or keep longer: an estimate, never a promise.
+const CACHE_WINDOW_MS = { codex: 30 * 60_000, gemini: 15 * 60_000, claude: 5 * 60_000 } as const
+
+/** The likely warm window of a run's prompt cache, or undefined for kinds this mod does not resume. */
+export const cacheWindowMs = (kind: Kind, model: string | undefined): number | undefined => {
+  if (kind === 'codex') return CACHE_WINDOW_MS.codex
+  if (kind === 'agy') return /^claude/i.test(model ?? '') ? CACHE_WINDOW_MS.claude : CACHE_WINDOW_MS.gemini
+  return undefined
+}
+
+export type CacheState = { lastRequestAt: number; idleMinutes: number; windowMinutes: number; likelyWarm: boolean; advice: string }
+
+/**
+ * Whether an ended run's prompt cache is likely still warm, and what that means for a follow-up. A warm resume reads
+ * most of its conversation from cache; a cold one sends all of it again uncached, where a fresh run costs less.
+ */
+export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRequestAt' | 'endedAt'>, now: number): CacheState | undefined => {
+  const window = cacheWindowMs(run.kind, run.model)
+  const last = run.lastRequestAt ?? run.endedAt
+  if (window === undefined || last === undefined || run.state === 'running') return undefined
+  const idle = Math.max(0, now - last)
+  const idleMinutes = Math.floor(idle / 60_000)
+  const windowMinutes = Math.round(window / 60_000)
+  const likelyWarm = idle < window
+  const advice = likelyWarm
+    ? `Its prompt cache is likely warm for about ${Math.max(1, Math.ceil((window - idle) / 60_000))} more min: a resume within that reads most of the conversation from cache.`
+    : `Its last request was ${idleMinutes} min ago, past the about ${windowMinutes} min its cache likely lasts: a resume would send the whole conversation again uncached, so a new run with what it needs in the brief costs less.`
+  return { lastRequestAt: last, idleMinutes, windowMinutes, likelyWarm, advice }
+}
+
 export type TaskEnd = { taskId: string; state: RunState; summary: string }
 
 const stateOfWord = (word: string): RunState =>

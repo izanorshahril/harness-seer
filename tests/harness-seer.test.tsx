@@ -27,6 +27,7 @@ import {
   freshOthers,
   markReloaded,
   projectName,
+  cacheStateOf,
   conversationOf,
   resumeRefusal,
   runLogUsage,
@@ -41,6 +42,7 @@ import {
   terminalTabs,
   trimRuns,
 } from '../hooks/logic'
+import type { CacheState } from '../hooks/logic'
 import type { Run } from '../types'
 
 // The test runner has timers; the mod's ES2023 lib does not declare them.
@@ -53,12 +55,12 @@ const PANE = {
   props: { title: 'Runs', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 
-const stubEngine = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+const stubEngine = (on: Parameters<Parameters<typeof test>[1]>[1], now = () => 1_760_000_000_000) => {
   on('command.register', () => ({ value: { command: 'runs' } }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__harness-seer__${(e as { name: string }).name}` } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('clock.now', () => ({ value: 1_760_000_000_000 }))
+  on('clock.now', () => ({ value: now() }))
   on('clock.every', () => ({ value: {} }))
 }
 
@@ -1104,10 +1106,11 @@ test('a run that cannot be continued says why', () => {
 
 // A host where each run's brief lands in a log of its own CLI, as both CLIs write it, and runs end when told to.
 const resumeHost = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
-  stubEngine(on)
   const seen: Spawned[] = []
   const notices: string[] = []
-  const host = { seen, notices, hold: false, gone: new Set<string>(), gitCalls: [] as string[][] }
+  // `now` is the clock; each log was last written at `written`, as its folder listing reports.
+  const host = { seen, notices, hold: false, gone: new Set<string>(), gitCalls: [] as string[][], now: 1_760_000_000_000, written: 1_760_000_000_000 }
+  stubEngine(on, () => host.now)
   windowsRepo(on, host.gitCalls)
   const logs = new Map<string, string>()
   const at = new Date(1_760_000_001_000).toISOString()
@@ -1117,8 +1120,11 @@ const resumeHost = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   on('fs.exists', (_, e) => ({ value: !host.gone.has(norm((e as { path: string }).path)) && !/AGENTS|CLAUDE/.test((e as { path: string }).path) }))
   on('fs.list', (_, e) => {
     const path = norm(String((e as { path?: string }).path ?? ''))
-    const names = [...logs.keys()].filter(one => (path.endsWith('/brain') ? !one.endsWith('.jsonl') : path.endsWith(folder) && one.endsWith('.jsonl')))
-    return { value: names.map(name => ({ name, kind: name.endsWith('.jsonl') ? 'file' : 'dir', size: 10, mtimeMs: 1, isLink: false })) as never }
+    // An Agy conversation folder holds its transcript.
+    const names = path.endsWith('/.system_generated/logs')
+      ? ['transcript.jsonl']
+      : [...logs.keys()].filter(one => (path.endsWith('/brain') ? !one.endsWith('.jsonl') : path.endsWith(folder) && one.endsWith('.jsonl')))
+    return { value: names.map(name => ({ name, kind: name.endsWith('.jsonl') ? 'file' : 'dir', size: 10, mtimeMs: host.written, isLink: false })) as never }
   })
   on('fs.read', (_, e) => {
     const path = norm((e as { path: string }).path)
@@ -1191,6 +1197,48 @@ test('a follow-up continues the conversation with the same folder, access and li
       expect([row.resumes, row.access, row.worktree, row.cwd, row.logId, row.model, row.effort]).toEqual([first.id, access, old.worktree, old.cwd, old.logId, 'm1', 'high'])
       expect(host.notices.at(-1)).toContain(`resume: "${second.id}"`)
     }
+  }
+})
+
+test('a prompt cache is likely warm for 30 min on Codex, 15 on Agy Gemini and 5 on Agy Claude', () => {
+  const at = 1_760_000_000_000
+  const ended = { state: 'done', endedAt: at } as const
+  const idle = (kind: Run['kind'], model: string, minutes: number, last?: number) =>
+    cacheStateOf({ ...ended, kind, model, lastRequestAt: last }, at + minutes * 60_000)
+  expect([idle('codex', 'default', 29)?.likelyWarm, idle('codex', 'default', 30)?.likelyWarm]).toEqual([true, false])
+  expect([idle('agy', 'gemini-4-neon-high', 14)?.likelyWarm, idle('agy', 'default', 15)?.likelyWarm]).toEqual([true, false])
+  expect([idle('agy', 'claude-opus-5-5-high', 4)?.likelyWarm, idle('agy', 'Claude Opus', 5)?.likelyWarm]).toEqual([true, false])
+  // The log's last write wins over the process end: a later resume or a hand-run CLI may have gone on.
+  expect(idle('codex', 'm', 40, at + 20 * 60_000)).toMatchObject({ likelyWarm: true, idleMinutes: 20, lastRequestAt: at + 20 * 60_000 })
+  expect(idle('codex', 'm', 10)?.advice).toContain('about 20 more min')
+  expect(idle('codex', 'm', 45)?.advice).toContain('45 min ago, past the about 30 min')
+  expect(idle('claude', 'opus', 1)).toBeUndefined()
+  expect(cacheStateOf({ kind: 'codex', model: 'm', state: 'running' }, at)).toBeUndefined()
+  expect(cacheStateOf({ kind: 'codex', model: 'm', state: 'done' }, at)).toBeUndefined()
+})
+
+test('a follow-up is told whether the earlier run\'s prompt cache is likely still warm', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const [harness, model, window] of [['codex', 'm1', 30], ['agy', 'claude-opus-5-5', 5]] as const) {
+    host.now = host.written = 1_760_000_000_000
+    const call = { tool: 'mcp__harness-seer__run', harness } as const
+    const ends = host.notices.length + 1
+    const first = JSON.parse(String((await $.tool.call({ ...call, prompt: 'go', cwd: 'D:/r/app', model })).result))
+    await settle(() => host.notices.length >= ends)
+    expect(host.notices.at(-1)).toContain(`within about ${window} min, while its prompt cache is likely warm`)
+    const result = async () => JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id: first.id })).result)) as Run & { cache: CacheState }
+    const warm = await result()
+    expect([warm.lastRequestAt, warm.cache.likelyWarm, warm.cache.windowMinutes]).toEqual([host.written, true, window])
+    // The log was written once, then left idle past the window.
+    host.now += (window + 10) * 60_000
+    const cold = await result()
+    expect([cold.cache.likelyWarm, cold.cache.idleMinutes]).toEqual([false, window + 10])
+    expect(cold.cache.advice).toContain('uncached')
+    const second = JSON.parse(String((await $.tool.call({ ...call, prompt: 'more', resume: first.id })).result))
+    expect(second.cache).toEqual({ likelyWarm: false, idleMinutes: window + 10, windowMinutes: window })
+    expect(second.note).toContain('send the whole conversation again uncached')
+    await settle(() => host.notices.length > ends)
   }
 })
 
