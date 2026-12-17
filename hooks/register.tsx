@@ -783,8 +783,9 @@ export const register: Register = (on, options) => {
           model: { type: 'string', description: 'Model id; omit for the CLI default.' },
           effort: {
             type: 'string',
-            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            description: 'max and ultra are for Codex models that list them; Codex quietly runs another level when its model lacks the one asked for, and Agy refuses the run.',
+            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+            description:
+              'max and ultra are for Codex models that list them; Codex quietly runs another level when its model lacks the one asked for, and Agy refuses the run. persistent is not a higher effort but a separate mode, for Codex with model gpt-6.3-astra only: it keeps working on a long task and can run for hours, up to a day. Use it only when the user asks for it. Its token figures stop updating once its log passes 4 MiB.',
           },
           access: {
             type: 'string',
@@ -874,11 +875,13 @@ export const register: Register = (on, options) => {
     const access: Access = asked ?? earlier?.access ?? 'read'
 
     const now = await $.clock.now()
-    // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     const model = input.model ?? saved(earlier?.model)
     const effort = input.effort ?? saved(earlier?.effort)
+    // Persistent mode is Codex's alone; Agy would end the run with an error after its row and worktree exist.
+    if (kind === 'agy' && effort === 'persistent') return { deny: 'effort "persistent" is for Codex with gpt-6.3-astra only; Agy has no persistent mode.' }
+    // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
     // A change of effort or model costs the cache on both CLIs, a change of access does not (README, Follow-ups).
     const changed = earlier ? [...(model !== saved(earlier.model) ? ['model'] : []), ...(effort !== saved(earlier.effort) ? ['effort'] : [])] : []
     const warmth = earlier ? cacheStateOf(earlier, now) : undefined
