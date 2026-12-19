@@ -1344,3 +1344,117 @@ test('a follow-up that would change the folder or the conversation is refused', 
   // Once it has ended, the conversation is free again.
   expect((await $.tool.call({ ...call, resume: id })).deny).toBeUndefined()
 })
+
+test('only Codex writes may request review and write follow-ups keep it before resume', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const call = { tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build', access: 'write', cwd: 'D:/r/app' } as const
+  for (const change of [{ access: 'read' }, { harness: 'agy' }]) {
+    expect((await $.tool.call({ ...call, ...change, approvals: 'review' })).deny).toContain('Codex write')
+  }
+  expect(host.seen.length).toBe(0)
+  const first = JSON.parse(String((await $.tool.call({ ...call, approvals: 'review' })).result))
+  await settle(() => host.notices.length === 1)
+  const follow = { tool: call.tool, harness: call.harness, prompt: 'continue', resume: first.id }
+  await $.tool.call(follow)
+  await settle(() => host.notices.length === 2)
+  expect(host.seen.length).toBe(2)
+  for (const child of host.seen) {
+    expect(child.argv.slice(1, 8)).toEqual(['exec', '-s', 'workspace-write', '--skip-git-repo-check', '-c', 'windows.sandbox="mxc"', '--approve-for-me'])
+    expect(child.input).toContain('localhost')
+    expect(child.input).toContain('view_image')
+  }
+  expect(host.seen[1]?.argv[8]).toBe('resume')
+  await $.tool.call({ ...follow, access: 'read' })
+  await settle(() => host.notices.length === 3)
+  await $.tool.call(call)
+  await settle(() => host.notices.length === 4)
+  expect(host.seen.length).toBe(4)
+  for (const child of host.seen.slice(2)) {
+    expect(child.argv).not.toContain('--approve-for-me')
+    expect(child.input).not.toContain('view_image')
+  }
+})
+
+test('result keeps short answers and the UTF-8 head of long ones, with both streams on disk', async ($, on) => {
+  stubEngine(on)
+  windowsRepo(on, [])
+  const files = new Map<string, string>()
+  on('fs.write', (_, e) => {
+    files.set(e.path.replace(/\\/g, '/'), e.text)
+    return { value: undefined }
+  })
+  const notices: string[] = []
+  on('prompt.submit', (_, e) => {
+    notices.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  const trace = 'progress'.repeat(3000)
+  let answer = ''
+  on('process.spawn', async function* () {
+    yield { stream: 'stderr', text: trace } as never
+    yield { stream: 'stdout', text: answer.slice(0, 10) } as never
+    yield { stream: 'stdout', text: answer.slice(10) } as never
+    yield { stream: 'stderr', text: 'tokens used 5' } as never
+    return { value: { code: 0 } } as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (const harness of ['codex', 'agy']) {
+    for (answer of ['Verdict: pass\n', 'A'.repeat(5120), 'Findings: ' + '界'.repeat(18000) + 'end']) {
+      const n = notices.length
+      const start = await $.tool.call({ tool: 'mcp__harness-seer__run', harness, prompt: 'review' })
+      const { id } = JSON.parse(String(start.result))
+      await settle(() => notices.length > n)
+      const row = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id })).result))
+      expect(row.output.length <= 5120).toBe(true)
+      expect(row.output).toBe(answer.length > 5120 ? answer.slice(0, 10 + Math.floor(5110 / 3)) : answer)
+      expect(!!row.outputTruncated).toBe(answer.length > 5120)
+      expect(notices[n]).toContain(row.outputPath)
+      expect(row.outputError).toBeUndefined()
+      expect([...files.keys()]).toContain(row.outputPath)
+      expect(files.get(row.outputPath) === trace + answer + 'tokens used 5').toBe(true)
+    }
+  }
+})
+
+test('output beyond a single engine write is appended verbatim and append failures are visible', async ($, on) => {
+  stubEngine(on)
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/u' : e.name === 'OS' ? 'Windows_NT' : undefined }))
+  let saved = ''
+  let fail = false
+  on('fs.write', (_, e) => {
+    saved = e.text
+    return { value: undefined }
+  })
+  on('process.run', (_, e) => {
+    if (e.init?.env?.HS_OUTPUT && !fail) saved += e.init.stdin
+    return { value: { exitCode: fail ? 1 : 0, stdout: '', stderr: '' } as never }
+  })
+  const chunk = 'x'.repeat(1024 * 1024 - 1) + '𐐀'
+  on('process.spawn', async function* () {
+    for (let i = 0; i < 4; i++) yield { stream: 'stdout', text: chunk } as never
+    return { value: { code: 0 } } as never
+  })
+  const notices: string[] = []
+  on('prompt.submit', (_, e) => {
+    notices.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  for (fail of [false, true]) {
+    const n = notices.length
+    const start = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'review' })
+    const { id } = JSON.parse(String(start.result))
+    await settle(() => notices.length > n)
+    const row = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result', id })).result))
+    if (fail) {
+      expect(row.outputError).toContain('Could not save')
+      expect(notices[n]).toContain(row.outputError)
+    } else {
+      expect(row.outputError).toBeUndefined()
+      expect(saved === chunk.repeat(4)).toBe(true)
+    }
+  }
+})

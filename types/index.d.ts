@@ -18,6 +18,9 @@ export type Run = {
   exitCode?: number | null
   summary: string
   output: string
+  outputPath?: string
+  outputTruncated?: boolean
+  outputError?: string
   /** The Bash or PowerShell background task that carries this run. */
   taskId?: string
   /** The Terminal panel tab (`run_in_terminal`) this run types into. */
@@ -40,6 +43,7 @@ export type Run = {
   branch?: string
   /** What a `run` tool run may do, kept so a follow-up gets the same. Never shared. */
   access?: 'read' | 'write'
+  approvals?: 'review'
   /** The folder a `run` tool run works in, absolute. Never shared. */
   cwd?: string
   /** The earlier run whose conversation this one continues. Never shared. */

@@ -11,11 +11,11 @@ The code and icons are written here; none is copied from savvy-progress, and the
 | `/runs` pane | A header line (running count, tokens, longest run, scope and clear buttons) and a line each of Codex and Agy usage, as percent used (or left, by the `usageShows` setting), coloured by what is left as cache-seer colours it. Then two lines a run beside its pixel character: the title with a state mark and elapsed time, then an estimated progress bar, kind, model, effort and tokens, with Cancel, or Mark ended for a run whose end never arrived (it only closes the row). Each kind has one body (a CRT for Codex, a hovering orb for Agy, cache-seer's critter for subagents, a crate for tasks) always in its harness's one colour, wearing one of 24 hats (8 styles in 3 colourways), so neighbours differ. A run's task adds a prop: a review run wears glasses or holds a magnifier, an explore run holds binoculars or a compass, and a code run holds a pickaxe, a hammer or a gamepad. |
 | Band above the prompt | Appears only while something runs, with a live icon and count per kind and a button to the pane. |
 | `mcp__harness-seer__run` | Starts Codex or Agy in the background. It ends with a notice to the session. `access: "read"` (default) is for reviews: Codex read-only sandbox, Agy plan mode, run in `cwd`. `access: "write"` is for implementation: Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on. A write run gets its own git worktree, made from `HEAD` of `cwd`'s repository under `~/.claude/harness-seer/worktrees/` on branch `harness/<run id>`; the start result and the end notice name both. `worktree: false` edits `cwd` in place instead. A `cwd` outside any repository runs in place. `resume: "<run id>"` continues an ended run's conversation instead of starting one (see Follow-ups). `task` (`review`, `explore` or `code`) picks the run's prop: the default is `review` for read and `code` for write. |
-| `mcp__harness-seer__result` | Reads a run's state and output tail. |
+| `mcp__harness-seer__result` | Reads a run's state. For Codex and Agy runs started by `run`, gives the answer up to 5 KiB and the path to the full output. |
 
 ## Status
 
-Validation and 64 tests pass against the engine's test harness, using stubbed engine responses.
+Validation and 67 tests pass against the engine's test harness, using stubbed engine responses.
 It has not yet run in a live session, so check these first, then install it for all sessions:
 
 1. Start a session with `claude --plugin-dir ./harness-seer` from the folder that holds your clone.
@@ -46,14 +46,32 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 | Set by | `-s read-only` or `workspace-write`, and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
 | Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
 | Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands can also read folders outside your user profile |
-| Commands outside the sandbox | Refused | Refused, including ones your saved Agy grants allow |
-| Network in commands | Off; its web search works | Off; its web search works, but it has no tool to open a given page |
+| Commands outside the sandbox | Refused by default. On write runs, `approvals: "review"` lets Codex approve commands outside the sandbox without asking you. Approved commands can write beyond the worktree and use the network. | Refused, including ones your saved Agy grants allow |
+| Network in sandboxed commands | Off; its web search works | Off; its web search works, but it has no tool to open a given page |
+
+For a visual check, use `run({ harness: "codex", access: "write", approvals: "review", prompt: "Check the layout at desktop and mobile widths and fix any overflow." })`.
+This adds `--approve-for-me` and tells the worker it may request escalation for a local headless browser on project files or localhost, inspect screenshots with `view_image` and fix what it sees.
+Codex's reviewer decides each request and may approve other commands too.
+Read runs and Agy reject the option.
 
 - The MXC sandbox needs a Windows 11 build that has it. It is named outright because the older fallback let a read-only run delete files in the home folder; on a PC without it, Codex's commands fail instead of running less protected.
 - `effort` takes `low` to `xhigh`, plus `max` and `ultra` for Codex models that list them. Codex quietly runs another level when the model lacks the one asked for (`gpt-6-luna` ran `ultra` as `medium`), so the row shows the level from its log; Agy refuses the run.
 - `effort` also takes `persistent`, for Codex with `gpt-6.3-astra` only. It is a separate mode, not a higher effort: the model keeps working on a long task and can run for hours, up to a day. It is passed as `-c model_reasoning_effort="persistent"`, a route OpenAI does not document for the CLI and that has not been tried in a live run. The `run` tool refuses it for Agy. Its token figures stop updating once its log passes 4 MiB, and the Codex usage line skips that log too.
 - An Agy action that would need approval is refused, and that ends its run with no answer. Keep its briefs in a folder it can read.
 - Agy's Windows sandbox cannot run the Rust linker, so `cargo build` and `cargo test` fail in it; the caller, or a Codex run, does those.
+
+## Run output
+
+When a `run` call ends, its notice and `result({ id })` name the full output file at `~/.claude/harness-seer/output/<session>/<run id>.txt`.
+It contains stdout and stderr in arrival order, including diagnostics that may contain private information.
+Files remain after clearing the pane.
+Large transcripts use PowerShell 7 on Windows or `sh` and `cat` elsewhere to append blocks beyond the first.
+If saving fails, the notice and `outputError` say so.
+
+`result.output` contains the CLI's answer from stdout, or diagnostics if stdout was empty.
+Answers up to 5 KiB (5,120 UTF-8 bytes) are returned whole.
+For longer answers, `outputTruncated: true` marks the opening excerpt.
+Read `outputPath` for the rest.
 
 ## Follow-ups
 
@@ -62,6 +80,7 @@ For a fix, start a new run at medium effort with the findings instead.
 It is a new run with its own id and row; its record names the earlier one as `resumes`.
 
 - It keeps the earlier run's folder (its worktree and branch too), access, model and effort. `access`, `model` and `effort` can be changed; `cwd` and `worktree` are refused.
+- A reviewed Codex write run keeps `--approve-for-me` before `resume` on write follow-ups. Changing to read drops automatic review. Start a fresh write run without `approvals` to refuse escalation.
 - With `access: "write"`, a resumed run edits the folder it worked in, in place, which for a read run is usually your checkout, not a new worktree.
 - An Agy model named with its effort, such as `gemini-4-hydrogen-high`, takes no other effort: the CLI exits before any request, so the `run` tool refuses the pair and names the model to pass instead.
 - Keep the effort, and Agy's model, the same. Measured on both CLIs, a change of access kept the prompt cache, while a change of effort made the next call re-read the whole conversation uncached. On Codex 0.178.0 (2026-12-17), a change from medium to high on gpt-6-luna kept it (98% cached), so on Codex this may depend on the version. On Agy (2026-12-17), a warm resume on the same model read 82% from cache, and one that moved from `gemini-4-hydrogen-high` to `-medium` read 0%.

@@ -63,9 +63,62 @@ const TITLE = 'Runs'
 const RUN_TOOL = 'mcp__harness-seer__run'
 const RESULT_TOOL = 'mcp__harness-seer__result'
 const MAX_OUTPUT = 16000
+const ANSWER_BYTES = 5 * 1024
 const MAX_PROMPT = 24000
 const KEEP_RUNS = 80
 const SHARE_EVERY_MS = 10_000
+
+// Keep one extra character to distinguish an exact fit. Never split a UTF-8 character.
+const preview = (head: string) => {
+  const bytes = new TextEncoder().encode(head)
+  if (bytes.length <= ANSWER_BYTES) return { output: head, outputTruncated: false }
+  let end = ANSWER_BYTES
+  while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--
+  const prefix = new TextDecoder().decode(bytes.subarray(0, end))
+  return { output: head.startsWith('\uFEFF') ? '\uFEFF' + prefix : prefix, outputTruncated: true }
+}
+
+// fs.write creates parents but replaces the file and rejects writes above 4 MiB.
+// For larger transcripts append raw stdin in bounded blocks. Neither path nor text is shell code.
+const transcript = ($: EngineInterface, path: string | undefined, windows: boolean) => {
+  const block = 1024 * 1024
+  let pending = ''
+  let started = false
+  let error = path ? '' : 'No home directory for run output.'
+  const flush = async (text: string) => {
+    if (!path || error) return
+    try {
+      if (!started) {
+        await $.fs.write(path, text)
+        started = true
+        return
+      }
+      const argv = windows
+        ? ['pwsh.exe', '-NoProfile', '-NonInteractive', '-Command',
+            '$ErrorActionPreference="Stop"; $f=[IO.File]::Open($env:HS_OUTPUT,"Append"); try { [Console]::OpenStandardInput().CopyTo($f) } finally { $f.Dispose() }']
+        : ['sh', '-c', 'cat >> "$HS_OUTPUT"']
+      const result = await $.process.run(argv, { env: { HS_OUTPUT: path }, stdin: text })
+      if (result.exitCode !== 0) throw new Error('append failed')
+    } catch {
+      error = 'Could not save complete run output.'
+    }
+  }
+  return {
+    async add(text: string) {
+      if (error) return
+      pending += text
+      while (pending.length > block) {
+        const end = /[\uD800-\uDBFF]/.test(pending.charAt(block - 1)) ? block - 1 : block
+        await flush(pending.slice(0, end))
+        pending = pending.slice(end)
+      }
+    },
+    async finish() {
+      await flush(pending)
+      return error
+    },
+  }
+}
 
 const runs = atom({ plugin: 'harness-seer', key: 'runs' } as const, [])
 const others = atom({ plugin: 'harness-seer', key: 'others' } as const, [])
@@ -130,10 +183,11 @@ const argvFor = (
   effort: string,
   prompt: string,
   access: Access = 'read',
-  exe = kind,
+  exe: string = kind,
   windows = false,
   reads: readonly string[] = [],
   conversation?: string,
+  review = false,
 ): { argv: string[]; input?: string } => {
   if (kind === 'codex') {
     // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
@@ -141,6 +195,7 @@ const argvFor = (
     // The older Windows sandbox lets even a read-only run delete files in the home folder, and breaks
     // PowerShell 7 pipes. Named outright, so a PC without MXC refuses commands instead of falling back.
     if (windows) argv.push('-c', 'windows.sandbox="mxc"')
+    if (review) argv.push('--approve-for-me')
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
     // `resume` takes no -s of its own: the sandbox and the rest must come before it, where they apply to it too.
@@ -283,6 +338,7 @@ const launchNote = (
   project: Project = {},
   earlier?: { id: string; access: Access },
   effort = '',
+  review = false,
 ) => {
   const lines: string[] = []
   if (earlier) {
@@ -322,7 +378,11 @@ const launchNote = (
   if (effort === 'persistent') {
     lines.push('A persistent run needs an explicit definition of done and a way to verify it: if this brief lacks either, state the one you assume at the start.')
   }
-  lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
+  if (review) {
+    lines.push("You may request escalation through Codex automatic review to start a local headless browser on the project's own files or localhost. View its screenshots with view_image and fix what you see. If refused, report the command for the caller. Do not retry other blocked builds or apps.")
+  } else {
+    lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
+  }
   return `${runMark(id)} ${lines.join(' ')}\n\n`
 }
 
@@ -792,6 +852,11 @@ export const register: Register = (on, options) => {
             enum: ['read', 'write'],
             description: 'read (default): no file edits. write: may edit files inside cwd.',
           },
+          approvals: {
+            type: 'string',
+            enum: ['review'],
+            description: 'Codex write only. review lets Codex automatically approve commands outside the sandbox. Inherited on write resumes. Otherwise escalation is refused.',
+          },
           task: {
             type: 'string',
             enum: ['review', 'explore', 'code'],
@@ -815,7 +880,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'result',
       isDeferred: false,
-      description: 'Read a tracked run by id: state, exit code, elapsed time and captured output tail. Without an id, lists recent runs.',
+      description: 'Read a tracked run by id. For run tool calls, output holds up to the first 5 KiB of the answer. If outputTruncated, read outputPath for full output. Without an id, lists recent runs.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
     })
     $.clock.every(1000, () => {
@@ -852,6 +917,7 @@ export const register: Register = (on, options) => {
       model?: string
       effort?: string
       access?: string
+      approvals?: unknown
       task?: unknown
       cwd?: string
       worktree?: unknown
@@ -873,6 +939,10 @@ export const register: Register = (on, options) => {
     const conversation = found?.conversation
     // A review may go on as the fix: the cached conversation survives a change of access.
     const access: Access = asked ?? earlier?.access ?? 'read'
+    if (input.approvals !== undefined && input.approvals !== 'review') return { deny: 'approvals must be "review" or omitted.' }
+    const canReview = kind === 'codex' && access === 'write'
+    if (input.approvals && !canReview) return { deny: 'approvals: "review" is available only for Codex write runs.' }
+    const review = canReview && (input.approvals ?? earlier?.approvals) === 'review'
 
     const now = await $.clock.now()
     const id = newId(kind, now)
@@ -908,6 +978,8 @@ export const register: Register = (on, options) => {
       .filter((path): path is string => !!path)
       .map(path => path.replace(/\\/g, '/'))
     const windows = await onWindows($)
+    const session = await $.session.id().catch(() => undefined)
+    const outputPath = home ? `${home}/.claude/harness-seer/output/${session ?? 'local'}/${id}.txt` : undefined
     // Held until the run ends, and taken with no await after the check, so two calls at once cannot both pass.
     if (conversation) {
       if (resuming.has(conversation)) return { deny: `The conversation of run ${earlier?.id} is already being continued.` }
@@ -931,6 +1003,8 @@ export const register: Register = (on, options) => {
       worktree: place.worktree,
       branch: place.branch,
       access,
+      outputPath,
+      ...(review ? { approvals: 'review' as const } : {}),
       cwd,
       // Its log is the earlier run's, which began long before this run, so it is named here and not searched for.
       ...(earlier ? { resumes: earlier.id, logId: earlier.logId } : {}),
@@ -939,8 +1013,8 @@ export const register: Register = (on, options) => {
       throw err
     })
 
-    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier, effort) + prompt
-    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation)
+    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier, effort, review) + prompt
+    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation, review)
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
@@ -958,7 +1032,11 @@ export const register: Register = (on, options) => {
     })
 
     void (async () => {
-      let output = ''
+      const file = transcript($, outputPath, windows)
+      let outputError = ''
+      let answer = ''
+      let diagnostics = ''
+      let recent = ''
       let code: number | null = null
       let failure = ''
       let state: RunState = 'failed'
@@ -971,24 +1049,30 @@ export const register: Register = (on, options) => {
               code = step.value?.code ?? null
               break
             }
-            output = tail(output + step.value.text, MAX_OUTPUT)
+            const { stream, text } = step.value
+            await file.add(text)
+            if (stream === 'stdout') answer += text.slice(0, Math.max(0, ANSWER_BYTES + 1 - answer.length))
+            else diagnostics += text.slice(0, Math.max(0, ANSWER_BYTES + 1 - diagnostics.length))
+            recent = tail(recent + text, MAX_OUTPUT)
             // A missed live update only delays the pane; the final record carries the output.
-            await patchRun($, id, { output, summary: summarize(output) }).catch(() => undefined)
+            await patchRun($, id, { ...preview(answer || diagnostics), summary: summarize(recent) }).catch(() => undefined)
           }
         } catch (err) {
           failure = `Could not run ${kind}: ${String(err)}`
           // Whatever broke the loop, the child must not outlive it.
           void Promise.resolve(child.return?.(undefined as never)).catch(() => undefined)
         }
+        outputError = await file.finish()
         state = cancelled ? 'cancelled' : failure || code !== 0 ? 'failed' : 'done'
         await patchRun($, id, {
           state,
           endedAt: await $.clock.now(),
           exitCode: code,
-          output,
+          ...preview(answer || diagnostics),
+          ...(outputError ? { outputError } : {}),
           // Codex's closing figure covers the whole conversation; a follow-up's own share comes from the log.
-          ...(earlier ? {} : { tokens: tokensOf(output) }),
-          summary: failure || summarize(output) || '(no output)',
+          ...(earlier ? {} : { tokens: tokensOf(recent) }),
+          summary: failure || summarize(recent) || '(no output)',
         })
       } catch {
         // The full record failed; a bare end still keeps the row from staying running.
@@ -1009,7 +1093,8 @@ export const register: Register = (on, options) => {
           const fix = ` To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
           // Only a finished run has an answer to ask about; a failed one may have sent no request at all.
           const again = state === 'done' ? ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less.${fix}` : fix
-          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}.${again}` })
+          const saved = outputError || `Full output: ${outputPath}`
+          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}. ${saved}\n${again}` })
         }
       } catch {
         // The row shows the end; only the notice is lost.
