@@ -2,12 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
 import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
-import { BG, EMPTY, KIND_HUE, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg } from './art'
-import type { AgyLimits, CodexLimits, Limit, LogUsage, TaskEnd } from './logic'
+import { BG, EMPTY, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg, kindHue } from './art'
+import { HARNESSES, harnessFor, isHarnessId, refreshPlan } from './harness'
+import { MAX_LOG, homeOf, onWindows, whereIs } from './harness/shared'
+import type { Access, Harness, Launch, Limit, LogUsage } from './harness/types'
+import type { TaskEnd } from './logic'
 import {
   agentState,
-  agyLimits,
-  agyLogUsage,
   applyEnds,
   applyTabs,
   cacheStateOf,
@@ -16,8 +17,6 @@ import {
   conversationOf,
   asSharedSession,
   asTask,
-  codexLimits,
-  codexLogUsage,
   compactCount,
   countRunning,
   elapsed,
@@ -54,7 +53,6 @@ import {
   terminalTabs,
   trimRuns,
   usageTokens,
-  windowName,
   withoutHeredocs,
 } from './logic'
 
@@ -124,12 +122,7 @@ const runs = atom({ plugin: 'harness-seer', key: 'runs' } as const, [])
 const others = atom({ plugin: 'harness-seer', key: 'others' } as const, [])
 const showAll = atom({ plugin: 'harness-seer', key: 'showAll' } as const, false)
 const autoOpened = atom({ plugin: 'harness-seer', key: 'autoOpened' } as const, false)
-// Codex's own rate-limit use, read from its newest session log; held in the module, not shared.
-let codexUse: CodexLimits | undefined
-const LIMITS_EVERY_MS = 60_000
-// Limits older than this are labelled with their age: Codex writes them only while it runs.
-const STALE_LIMITS_MS = 6 * 3_600_000
-// Usage columns, in cells: the label fits `Codex used`, a window fits `5h 100%`, each with a cell to spare.
+// Usage columns, in cells: the label fits a five-letter name and `used`, a window fits `5h 100%`, each with a cell to spare.
 const LIMIT_LABEL_W = 11
 const LIMIT_CELL_W = 8
 // How many running characters move at once; the rest hold still.
@@ -155,61 +148,6 @@ const rememberEarly = (ends: readonly TaskEnd[]) => {
   }
 }
 
-type Access = 'read' | 'write'
-
-// Where Agy finds the skills it offers its model, under the home folder; its built-in ones need no grant.
-// A skill it cannot open would end the run. Named one by one, since ~/.gemini also holds its login and logs.
-const AGY_SKILLS = ['.agents/skills', '.gemini/skills', '.gemini/config/skills', '.gemini/config/plugins']
-
-// For this run only; the CLI's saved settings, which the user's own sessions use, stay as they are.
-// Commands run only inside Agy's sandbox: with "always-proceed" saved, the model could leave it by
-// setting BypassSandbox itself. The allow list replaces the saved one, whose command grants would
-// also run outside the sandbox. Anything else is refused, since a headless run cannot ask.
-// Never grant read_url: it lets sandboxed commands reach the network, and still brings no URL tool.
-const agySettings = (reads: readonly string[]) =>
-  JSON.stringify({
-    agentMode: '',
-    enableTerminalSandbox: true,
-    toolPermission: 'proceed-in-sandbox',
-    allowNonWorkspaceAccess: false,
-    permissions: { allow: reads.map(path => `read_file(${path})`) },
-  })
-
-// Write access lets the agent edit files in its working directory and no further:
-// Codex's workspace-write sandbox, Agy's accept-edits mode with its terminal sandbox kept on.
-const argvFor = (
-  kind: 'codex' | 'agy',
-  model: string,
-  effort: string,
-  prompt: string,
-  access: Access = 'read',
-  exe: string = kind,
-  windows = false,
-  reads: readonly string[] = [],
-  conversation?: string,
-  review = false,
-): { argv: string[]; input?: string } => {
-  if (kind === 'codex') {
-    // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
-    const argv = [exe, 'exec', '-s', access === 'write' ? 'workspace-write' : 'read-only', '--skip-git-repo-check']
-    // The older Windows sandbox lets even a read-only run delete files in the home folder, and breaks
-    // PowerShell 7 pipes. Named outright, so a PC without MXC refuses commands instead of falling back.
-    if (windows) argv.push('-c', 'windows.sandbox="mxc"')
-    if (review) argv.push('--approve-for-me')
-    if (model) argv.push('-m', model)
-    if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
-    // `resume` takes no -s of its own: the sandbox and the rest must come before it, where they apply to it too.
-    if (conversation) argv.push('resume', conversation)
-    // The prompt goes in on stdin so long briefs do not hit argv limits.
-    return { argv: [...argv, '-'], input: prompt }
-  }
-  const argv = [exe, '--mode', access === 'write' ? 'accept-edits' : 'plan', '--sandbox', '--settings', agySettings(reads), '--output-format', 'text']
-  if (model) argv.push('--model', model)
-  if (effort) argv.push('--effort', effort)
-  if (conversation) argv.push('--conversation', conversation)
-  return { argv: [...argv, '--print', prompt] }
-}
-
 /** A folder as a later follow-up can find it, after the session has moved. */
 const absolute = async ($: EngineInterface, path: string | undefined): Promise<string | undefined> => {
   if (path && /^(?:[A-Za-z]:[\\/]|[\\/])/.test(path)) return path
@@ -217,72 +155,19 @@ const absolute = async ($: EngineInterface, path: string | undefined): Promise<s
   return base && path ? `${base.replace(/[\\/]$/, '')}/${path}` : base
 }
 
-const onWindows = async ($: EngineInterface) => (await $.env.get('OS').catch(() => undefined)) === 'Windows_NT'
-
-const WINDOWS_APPS = /[\\/]Microsoft[\\/]WindowsApps([\\/]|$)/i
-
-type Launch = { exe: string; env?: Record<string, string>; shell?: string }
-
-/** Every place a program is found on PATH, in order, as Windows looks it up. */
-const whereIs = async ($: EngineInterface, name: string): Promise<string[]> => {
-  const found = await $.process.run(['where.exe', name], { timeoutMs: 10_000 }).catch(() => undefined)
-  if (found?.exitCode !== 0) return []
-  return found.stdout
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-}
-const exeOf = (found: readonly string[], name: string) => found.find(line => /\.exe$/i.test(line)) ?? name
-
-// Agy runs its commands with the first pwsh on PATH, but its Windows sandbox cannot read the user's
-// profile: with a pwsh there (a portable one, or the Store's alias) every command fails with "Failed to
-// resolve full path of the current executable". Without those folders on PATH, Agy uses a pwsh outside
-// the profile, else Windows PowerShell. agy itself is found on the full PATH first.
-const agyLaunch = async ($: EngineInterface): Promise<Launch> => {
+/** Finds a harness's program and the environment it needs. */
+const launchOf = async ($: EngineInterface, harness: Harness): Promise<Launch> => {
   try {
-    if (!(await onWindows($))) return { exe: 'agy' }
-    const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
-    const home = await homeOf($)
-    if (!path || !home) return { exe: 'agy' }
-    const plain = (folder: string) => folder.replace(/^"|"$/g, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-    const profile = `${plain(home)}\\`
-    const hidden = new Set(
-      (await whereIs($, 'pwsh')).map(file => plain(file.replace(/[\\/][^\\/]*$/, ''))).filter(folder => `${folder}\\`.startsWith(profile)),
-    )
-    if (hidden.size === 0) return { exe: 'agy' }
-    const kept = path
-      .split(';')
-      .filter(folder => folder && !hidden.has(plain(folder)))
-      .join(';')
-    // Both spellings, so whichever the host's environment uses is replaced, not doubled.
-    return { exe: exeOf(await whereIs($, 'agy'), 'agy'), env: { PATH: kept, Path: kept } }
+    const windows = await onWindows($)
+    return harness.launch({
+      windows,
+      path: windows ? ((await $.env.get('PATH')) ?? (await $.env.get('Path'))) : undefined,
+      home: await homeOf($),
+      found: windows ? await whereIs($, harness.id) : [],
+      pwsh: windows ? await whereIs($, 'pwsh') : [],
+    })
   } catch {
-    return { exe: 'agy' }
-  }
-}
-
-// Codex's Windows sandbox runs commands under a restricted token, which cannot start an app
-// execution alias such as the Microsoft Store's pwsh.exe in WindowsApps: every shell command
-// then fails with CreateProcessAsUserW error 5. Without those folders on PATH, Codex's shell is
-// PowerShell 7 if a folder left on PATH has pwsh.exe, else Windows PowerShell 5.1. codex itself is
-// found on the full PATH first, in case it lives there.
-const WINDOWS_POWERSHELL = 'Windows PowerShell 5.1; pwsh is not available to you'
-const codexLaunch = async ($: EngineInterface): Promise<Launch> => {
-  try {
-    if (!(await onWindows($))) return { exe: 'codex' }
-    const path = (await $.env.get('PATH')) ?? (await $.env.get('Path'))
-    if (!path) return { exe: 'codex', shell: WINDOWS_POWERSHELL }
-    const exe = exeOf(await whereIs($, 'codex'), 'codex')
-    const kept = path
-      .split(';')
-      .filter(dir => dir && !WINDOWS_APPS.test(dir))
-      .join(';')
-    // Only matches outside WindowsApps count: those are the folders kept on PATH, so Codex can reach them.
-    const usable = (await whereIs($, 'pwsh')).some(line => !WINDOWS_APPS.test(line))
-    // Both spellings, so whichever the host's environment uses is replaced, not doubled.
-    return { exe, env: { PATH: kept, Path: kept }, shell: usable ? 'PowerShell 7 (pwsh)' : WINDOWS_POWERSHELL }
-  } catch {
-    return { exe: 'codex' }
+    return { exe: harness.id }
   }
 }
 
@@ -331,7 +216,7 @@ const projectOf = async ($: EngineInterface, cwd: string | undefined): Promise<P
 /** What the agent is told about where it runs, so it does not spend turns finding out. */
 const launchNote = (
   id: string,
-  kind: 'codex' | 'agy',
+  harness: Harness,
   access: Access,
   place: { worktree?: string; branch?: string },
   shell: string | undefined,
@@ -340,6 +225,7 @@ const launchNote = (
   effort = '',
   review = false,
 ) => {
+  const facts = { access, shell, main: project.main, effort, review }
   const lines: string[] = []
   if (earlier) {
     const limits =
@@ -357,32 +243,11 @@ const launchNote = (
     )
   }
   if (project.guide && !earlier) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
-  if (kind === 'codex' && shell) lines.push(`Your shell is ${shell}.`)
-  if (kind === 'codex') {
-    // Codex's exec cells default to a 1-second yield, and each wait poll re-reads the whole context.
-    lines.push('Give builds, tests and any command that takes more than a few seconds a long yield_time_ms, 30000 or more, and wait for it with long yields rather than polling every second, since each poll re-reads this whole conversation.')
-  }
-  if (kind === 'codex' && access === 'write') {
-    lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
-  }
-  if (kind === 'agy') {
-    lines.push(
-      `Never set BypassSandbox, and do not open files outside your folder, the temp folder, your skill folders${project.main ? `, ${project.main} (read only)` : ''} or the paths in this brief: one refused action ends this run with no answer.`,
-    )
-    lines.push('Search before you read and read line ranges, not whole files, and skip generated, minified, vendored and build-output files unless this brief names them.')
-    if (access === 'write') lines.push('Do not commit: leave your changes in the working tree for the caller.')
-  }
+  lines.push(...harness.notes(facts))
   lines.push(
     "Work to this brief's finish line: the result, what must not change, the check that proves it is done and the evidence to print; do not edit that check, and if the brief gives a time or plan-percent budget, plan within it and stop to report before you exceed it.",
   )
-  if (effort === 'persistent') {
-    lines.push('A persistent run needs an explicit definition of done and a way to verify it: if this brief lacks either, state the one you assume at the start.')
-  }
-  if (review) {
-    lines.push("You may request escalation through Codex automatic review to start a local headless browser on the project's own files or localhost. View its screenshots with view_image and fix what you see. If refused, report the command for the caller. Do not retry other blocked builds or apps.")
-  } else {
-    lines.push('If a build, browser or app cannot start in your sandbox, do not retry it: name the command at the end for the caller to run.')
-  }
+  lines.push(...harness.closing(facts))
   return `${runMark(id)} ${lines.join(' ')}\n\n`
 }
 
@@ -392,7 +257,7 @@ type Earlier = { run: Run & { access: Access; cwd: string; logId: string }; conv
 const earlierOf = async (
   $: EngineInterface,
   input: { resume?: unknown; cwd?: unknown; worktree?: unknown },
-  kind: 'codex' | 'agy',
+  harness: Harness,
 ): Promise<Earlier | { deny: string }> => {
   const id = input.resume
   if (typeof id !== 'string' || !id) return { deny: 'resume must be the id of an earlier run.' }
@@ -400,15 +265,15 @@ const earlierOf = async (
   const find = async () => (await read($, runs)).find(run => run.id === id)
   // A run that ended within seconds may not have claimed its log yet. A pass already under way may have missed it.
   for (let pass = 0; pass < 2 && (await find())?.logId === undefined; pass += 1) await syncUsage($)
-  const refusal = resumeRefusal(await read($, runs), id, kind)
+  const refusal = resumeRefusal(await read($, runs), id, harness.id)
   if (refusal) return { deny: refusal }
   const run = await find()
-  const conversation = conversationOf(kind, run?.logId)
+  const conversation = conversationOf(harness.id, run?.logId)
   if (!run?.access || !run.cwd || !run.logId || !conversation) return { deny: `Run ${id} cannot be resumed.` }
   const has = (path: string) => $.fs.exists(path).catch(() => false)
   if (!(await has(run.cwd))) return { deny: `The folder of run ${id} is gone: ${run.cwd}. Start a new run.` }
   const home = await homeOf($)
-  if (!home || !(await has(logPath(kind, home, run.logId)))) return { deny: `The conversation of run ${id} is no longer on disk. Start a new run.` }
+  if (!home || !(await has(harness.log.path(home, run.logId)))) return { deny: `The conversation of run ${id} is no longer on disk. Start a new run.` }
   const fresh = await withLastRequest($, run)
   return { run: { ...fresh, access: run.access, cwd: run.cwd, logId: run.logId }, conversation }
 }
@@ -430,135 +295,53 @@ const folderVars = async ($: EngineInterface): Promise<Record<string, string | u
   APPDATA: await $.env.get('APPDATA'),
 })
 
-/** Codex's latest rate limits, from the newest log in today's or yesterday's session folder. */
-const readCodexLimits = async ($: EngineInterface) => {
-  try {
-    const home = await homeOf($)
-    if (!home) return
-    const now = await $.clock.now()
-    for (const back of [0, 1]) {
-      const day = new Date(now - back * 86_400_000)
-      const dir = `${home}/.codex/sessions/${day.getFullYear()}/${String(day.getMonth() + 1).padStart(2, '0')}/${String(day.getDate()).padStart(2, '0')}`
-      if (!(await $.fs.exists(dir))) continue
-      const logs = (await $.fs.list(dir)).filter(entry => entry.kind === 'file' && entry.name.endsWith('.jsonl') && entry.size < 4_000_000)
-      // Newest first; a log that has no limits yet (a run just started) gives way to the one before it.
-      for (const entry of [...logs].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 3)) {
-        const limits = codexLimits(await $.fs.read(`${dir}/${entry.name}`), entry.mtimeMs)
-        if (limits) {
-          codexUse = limits
-          return
-        }
-      }
-    }
-  } catch {
-    // Codex is not installed here, or its log moved; the pane leaves the line out.
-  }
-}
-
-// Agy's quota is asked of the official CLI (`agy --print /usage`), the route Antigravity's terms allow:
-// its login and Google's internal endpoints are never touched here, since using that login outside the
-// Antigravity runtime breaks the terms. The command runs no model turn and writes no conversation.
-const AGY_USAGE = ['agy', '--print', '/usage', '--output-format', 'json', '--print-timeout', '60s']
-const AGY_EVERY_MS = 5 * 60_000
-let agyUse: AgyLimits | undefined
-let agyNote = ''
-
-let agyPending: Promise<void> | undefined
-
-/** One read at a time: a second caller waits for the read already under way. */
-const readAgyLimits = ($: EngineInterface): Promise<void> => {
-  agyPending ??= readAgyOnce($).finally(() => {
-    agyPending = undefined
-  })
-  return agyPending
-}
-
-const readAgyOnce = async ($: EngineInterface) => {
-  try {
-    const answer = await $.process.run(AGY_USAGE, { timeoutMs: 90_000 })
-    if (answer.exitCode !== 0) {
-      agyNote = `Agy quota unavailable (agy exited ${answer.exitCode})`
-      return
-    }
-    const limits = agyLimits(answer.stdout, await $.clock.now())
-    if (!limits) {
-      agyNote = 'Agy quota unavailable (agy gave no usage)'
-      return
-    }
-    agyUse = limits
-    agyNote = ''
-  } catch {
-    agyNote = 'Agy quota unavailable'
-  }
-}
-
 // ---------- Usage from the harnesses' own logs ----------
-// Codex writes a session log a run, Agy a conversation folder a run. A run claims the one that appeared
-// after it started: the names present at its start are noted, so an older log is never taken for it.
+// Each harness writes a log a run. A run claims the one that appeared after it started: the names present
+// at its start are noted, so an older log is never taken for it.
 
 const seenLogs = new Map<string, Set<string>>()
 const USAGE_GRACE_MS = 3 * 60_000
-// How long after a run's start its log may begin, and how many new logs one pass may read for it.
-const USAGE_WINDOW_MS = 3 * 60_000
+// How many new logs one pass may read for a run.
 const MAX_CANDIDATES = 5
 let usagePending: Promise<void> | undefined
 
-const dayPart = (at: number) => {
-  const day = new Date(at)
-  return `${day.getFullYear()}/${String(day.getMonth() + 1).padStart(2, '0')}/${String(day.getDate()).padStart(2, '0')}`
-}
-const codexSessions = (home: string) => `${home}/.codex/sessions`
-const agyBrain = (home: string) => `${home}/.gemini/antigravity-cli/brain`
-const agyTranscript = (home: string, id: string) => `${agyBrain(home)}/${id}/.system_generated/logs/transcript.jsonl`
-
-/**
- * The logs a run could have written: Codex's as `YYYY/MM/DD/rollout-*.jsonl` over each day its launch window
- * touches (a run started just before midnight logs under the next day), Agy's as conversation ids.
- * Codex logs older than the run are skipped by their time, and none over 4 MiB is read.
- */
-const logNames = async ($: EngineInterface, kind: Kind, home: string, at: number): Promise<string[]> => {
-  if (kind === 'agy') {
-    const dir = agyBrain(home)
-    if (!(await $.fs.exists(dir))) return []
-    return (await $.fs.list(dir)).filter(entry => entry.kind === 'dir').map(entry => entry.name)
-  }
+/** The logs a run could have written. None too large to read is among them. */
+const logNames = async ($: EngineInterface, harness: Harness, home: string, at: number): Promise<string[]> => {
   const names: string[] = []
-  for (const day of new Set([dayPart(at), dayPart(at + USAGE_WINDOW_MS)])) {
-    const dir = `${codexSessions(home)}/${day}`
+  for (const { dir, prefix, kind } of harness.log.folders(home, at)) {
     if (!(await $.fs.exists(dir))) continue
     for (const entry of await $.fs.list(dir)) {
-      if (entry.kind === 'file' && entry.name.endsWith('.jsonl') && entry.size < 4_000_000) names.push(`${day}/${entry.name}`)
+      if (entry.kind === kind && (kind === 'dir' || (entry.name.endsWith('.jsonl') && entry.size < MAX_LOG))) names.push(prefix + entry.name)
     }
   }
   return names
 }
 
-/** Notes the logs already there when a Codex or Agy run starts. */
+/** Notes the logs already there when a harness run starts. */
 const noteLogs = async ($: EngineInterface, run: Run) => {
-  if (run.kind !== 'codex' && run.kind !== 'agy') return
+  const harness = harnessFor(run.kind)
+  if (!harness) return
   try {
     const home = await homeOf($)
-    if (home) seenLogs.set(run.id, new Set(await logNames($, run.kind, home, run.startedAt)))
+    if (home) seenLogs.set(run.id, new Set(await logNames($, harness, home, run.startedAt)))
   } catch {
     // Usage then comes from matching start times alone.
   }
 }
 
-const logPath = (kind: Kind, home: string, name: string) => (kind === 'codex' ? `${codexSessions(home)}/${name}` : agyTranscript(home, name))
-
 /**
  * When a conversation last sent a request: the last time its log records. A log over 4 MiB is not read, so its
- * modified time stands in, which on Windows can lag a Codex rollout's last write by many minutes while it is open.
+ * modified time stands in, which on Windows can lag a log's last write by many minutes while it is open.
  */
-const lastRequestOf = async ($: EngineInterface, kind: Kind, home: string, name: string): Promise<number | undefined> => {
-  const path = logPath(kind, home, name)
+const lastRequestOf = async ($: EngineInterface, harness: Harness, home: string, name: string): Promise<number | undefined> => {
+  const path = harness.log.path(home, name)
   const cut = path.lastIndexOf('/')
   const file = path.slice(cut + 1)
   const entry = (await $.fs.list(path.slice(0, cut)).catch(() => [])).find(one => one.kind === 'file' && one.name === file)
   if (!entry) return undefined
-  if (entry.size < 4_000_000) {
+  if (entry.size < MAX_LOG) {
     const text = await $.fs.read(path).catch(() => '')
-    const at = (kind === 'codex' ? codexLogUsage(text) : agyLogUsage(text))?.lastAt
+    const at = harness.log.usage(text)?.lastAt
     if (at) return at
   }
   return Number.isFinite(entry.mtimeMs) && entry.mtimeMs > 0 ? entry.mtimeMs : undefined
@@ -569,20 +352,19 @@ const lastRequestOf = async ($: EngineInterface, kind: Kind, home: string, name:
  * may have gone on writing. The newer time is kept on the row.
  */
 const withLastRequest = async ($: EngineInterface, run: Run): Promise<Run> => {
-  if ((run.kind !== 'codex' && run.kind !== 'agy') || !run.logId) return run
+  const harness = harnessFor(run.kind)
+  if (!harness || !run.logId) return run
   const home = await homeOf($).catch(() => undefined)
-  const at = home ? await lastRequestOf($, run.kind, home, run.logId).catch(() => undefined) : undefined
+  const at = home ? await lastRequestOf($, harness, home, run.logId).catch(() => undefined) : undefined
   if (at === undefined || at <= (run.lastRequestAt ?? 0)) return run
   await patchRun($, run.id, { lastRequestAt: at }).catch(() => undefined)
   return { ...run, lastRequestAt: at }
 }
 
 /** A run's usage from a log. A run of the `run` tool must find its own brief there; others go by the log's start. */
-const readUsage = async ($: EngineInterface, run: Run, home: string, name: string) => {
-  const { kind } = run
-  const text = await $.fs.read(logPath(kind, home, name))
-  if (run.source === 'tool' && run.access && (kind === 'codex' || kind === 'agy')) return runLogUsage(kind, text, run.id)
-  return kind === 'codex' ? codexLogUsage(text) : agyLogUsage(text)
+const readUsage = async ($: EngineInterface, run: Run, harness: Harness, home: string, name: string) => {
+  const text = await $.fs.read(harness.log.path(home, name))
+  return run.source === 'tool' && run.access ? runLogUsage(harness.id, text, run.id) : harness.log.usage(text)
 }
 
 /** One usage pass at a time: a pass still reading logs is not doubled by the next tick. */
@@ -593,14 +375,14 @@ const syncUsage = ($: EngineInterface): Promise<void> => {
   return usagePending
 }
 
-/** Fills tokens, cached share and, for Codex, the model and effort, from each run's own log. */
+/** Fills tokens, cached share and, where its log has them, the model and effort, from each run's own log. */
 const syncUsageOnce = async ($: EngineInterface) => {
   try {
     const now = await $.clock.now()
     const list = await read($, runs)
     const due = list.filter(
       run =>
-        (run.kind === 'codex' || run.kind === 'agy') &&
+        isHarnessId(run.kind) &&
         run.source !== 'agent' &&
         (run.state === 'running' || now - (run.endedAt ?? now) < USAGE_GRACE_MS),
     )
@@ -609,18 +391,20 @@ const syncUsageOnce = async ($: EngineInterface) => {
     if (!home) return
     const claimed = new Set(list.map(run => run.logId).filter(Boolean))
     for (const run of due) {
+      const harness = harnessFor(run.kind)
+      if (!harness) continue
       let name = run.logId
       let usage: LogUsage | undefined
       if (name) {
-        usage = await readUsage($, run, home, name).catch(() => undefined)
+        usage = await readUsage($, run, harness, home, name).catch(() => undefined)
       } else {
         const seen = seenLogs.get(run.id)
-        const fresh = (await logNames($, run.kind, home, run.startedAt)).filter(one => !claimed.has(one) && !seen?.has(one))
+        const fresh = (await logNames($, harness, home, run.startedAt)).filter(one => !claimed.has(one) && !seen?.has(one))
         // The nearest start after the run's own wins.
         let best: { name: string; usage: LogUsage } | undefined
         // At most a few candidates a pass, so a busy log folder does not stall the host.
         for (const one of fresh.slice(-MAX_CANDIDATES)) {
-          const found = await readUsage($, run, home, one).catch(() => undefined)
+          const found = await readUsage($, run, harness, home, one).catch(() => undefined)
           if (!found?.startedAt || !logFitsRun(found.startedAt, run.startedAt)) continue
           if (!best || Math.abs(found.startedAt - run.startedAt) < Math.abs((best.usage.startedAt ?? 0) - run.startedAt)) best = { name: one, usage: found }
         }
@@ -641,7 +425,7 @@ const syncUsageOnce = async ($: EngineInterface) => {
         tokens: found.tokens || run.tokens,
         cached: found.cached,
         ...(found.model && (!run.model || run.model === 'default') ? { model: found.model } : {}),
-        // The log wins: Codex quietly runs another level when the model lacks the one asked for.
+        // The log wins: a CLI may quietly run another level when the model lacks the one asked for.
         ...(found.effort ? { effort: found.effort } : {}),
       })
     }
@@ -649,8 +433,6 @@ const syncUsageOnce = async ($: EngineInterface) => {
     // The next pass tries again.
   }
 }
-
-const homeOf = async ($: EngineInterface) => (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
 
 const sharedDir = async ($: EngineInterface) => {
   const home = await homeOf($)
@@ -776,13 +558,14 @@ const startRun = async ($: EngineInterface, setting: string, run: Run) => {
 const patchRun = ($: EngineInterface, id: string, patch: Partial<Run>) =>
   update($, runs, list => list.map(one => (one.id === id ? { ...one, ...patch } : one)))
 
-/** A Codex or Agy command's model and effort flags; another program's `-m` (`python -m`) is not a model. */
+/** A harness command's model and effort flags; another program's `-m` (`python -m`) is not a model. */
 const specOf = (kind: Kind, typed: string) => {
-  if (kind === 'shell') return { model: 'default', effort: 'default' }
+  const flags = harnessFor(kind)?.shell
+  if (!flags) return { model: 'default', effort: 'default' }
   const command = withoutHeredocs(typed)
   return {
-    model: flagValue(command, ['--model', '-m']) || 'default',
-    effort: flagValue(command, ['--effort', 'model_reasoning_effort']) || 'default',
+    model: flagValue(command, flags.model) || 'default',
+    effort: flagValue(command, flags.effort) || 'default',
   }
 }
 
@@ -818,34 +601,52 @@ const clock = (ms: number) => {
   return elapsed({ startedAt: 0, endedAt: Math.max(0, ms) }, 0)
 }
 
+/** `A or B`, `A, B or C`. */
+const anyOf = (words: readonly string[]) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} or ${words.at(-1)}` : (words[0] ?? ''))
+
+/** The `run` tool as the model reads it, each harness adding what is true of it alone. */
+const runTool = (among: readonly Harness[]) => {
+  const parts = among.map(one => one.tool)
+  const each = (pick: (part: Harness['tool']) => string | undefined) => parts.map(pick).filter((text): text is string => !!text)
+  const sentences = (pick: (part: Harness['tool']) => string | undefined) => each(pick).map(text => ` ${text}`).join('')
+  return {
+    description:
+      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach)} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.`,
+    efforts: [...new Set(among.flatMap(one => one.efforts))],
+    effort: `${each(part => part.effort).join(', and ')}.${sentences(part => part.effortMore)}`,
+    approvals: `${sentences(part => part.approvals).trim()} Inherited on write resumes. Otherwise escalation is refused.`,
+  }
+}
+
 export const register: Register = (on, options) => {
   const setting = String((options as { autoOpen?: unknown } | undefined)?.autoOpen ?? 'first-run')
   // Usage reads as percent used by default, as Claude shows it; `left` reads it as Codex does.
   const usageShows: 'used' | 'left' = (options as { usageShows?: unknown } | undefined)?.usageShows === 'left' ? 'left' : 'used'
+
+  const among = HARNESSES
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     // A reload loses the children of the previous copy; background tasks, subagents and terminal tabs outlive it.
     const now = await $.clock.now()
     await update($, runs, list => markReloaded(list, id => stops.has(id), now))
-    await $.command.register({ name: 'runs', description: 'Show Codex, Agy, subagent and background runs in a pane' })
+    await $.command.register({ name: 'runs', description: `Show ${among.map(one => one.name).join(', ')}, subagent and background runs in a pane` })
+    const tool = runTool(among)
     await $.tool.register({
       name: 'run',
       isDeferred: false,
-      description:
-        'Start a Codex CLI (codex exec) or Agy CLI run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: Codex read-only sandbox, Agy plan mode, run in cwd. access "write" is for implementation: the agent edits files itself (Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on), by default in a new git worktree made from HEAD of cwd\'s repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout\'s uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work). Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them. Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place. Agy can read only cwd, the repository\'s main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.',
+      description: tool.description,
       inputSchema: {
         type: 'object',
         properties: {
-          harness: { type: 'string', enum: ['codex', 'agy'] },
+          harness: { type: 'string', enum: among.map(one => one.id) },
           prompt: { type: 'string', description: 'The full brief for the external agent.' },
           title: { type: 'string', description: 'Short label for the pane.' },
           model: { type: 'string', description: 'Model id; omit for the CLI default.' },
           effort: {
             type: 'string',
-            enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
-            description:
-              'max and ultra are for Codex models that list them; Codex quietly runs another level when its model lacks the one asked for, and Agy refuses the run. persistent is not a higher effort but a separate mode, for Codex with model gpt-6.3-astra only: it keeps working on a long task and can run for hours, up to a day. Use it only when the user asks for it. Its token figures stop updating once its log passes 4 MiB.',
+            enum: tool.efforts,
+            description: tool.effort,
           },
           access: {
             type: 'string',
@@ -855,7 +656,7 @@ export const register: Register = (on, options) => {
           approvals: {
             type: 'string',
             enum: ['review'],
-            description: 'Codex write only. review lets Codex automatically approve commands outside the sandbox. Inherited on write resumes. Otherwise escalation is refused.',
+            description: tool.approvals,
           },
           task: {
             type: 'string',
@@ -892,14 +693,12 @@ export const register: Register = (on, options) => {
         .then(() => syncUsage($))
         .then(() => syncShared($))
     })
-    $.clock.every(LIMITS_EVERY_MS, () => {
-      void readCodexLimits($).then(() => $.ui.invalidate('ui.render'))
-    })
-    void readCodexLimits($)
-    $.clock.every(AGY_EVERY_MS, () => {
-      void readAgyLimits($).then(() => $.ui.invalidate('ui.render'))
-    })
-    void readAgyLimits($).then(() => $.ui.invalidate('ui.render'))
+    for (const { id, plan } of among) {
+      if (!plan) continue
+      const refresh = () => void refreshPlan($, id).then(() => $.ui.invalidate('ui.render'))
+      $.clock.every(plan.everyMs, refresh)
+      refresh()
+    }
     await syncShared($)
     return started
   })
@@ -923,42 +722,37 @@ export const register: Register = (on, options) => {
       worktree?: unknown
       resume?: unknown
     }
-    if (input.harness !== 'codex' && input.harness !== 'agy') return { deny: 'harness must be "codex" or "agy".' }
+    const harness = among.find(one => one.id === input.harness)
+    if (!harness) return { deny: `harness must be ${anyOf(among.map(one => `"${one.id}"`))}.` }
     const asked = input.access
     if (asked !== undefined && asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
     if (input.task !== undefined && asTask(input.task) === undefined) return { deny: 'task must be "review", "explore" or "code".' }
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
-    const kind = input.harness
+    const kind = harness.id
     const prompt = input.prompt ?? ''
     if (!prompt.trim()) return { deny: 'prompt is empty.' }
     if (prompt.length > MAX_PROMPT) return { deny: `prompt is ${prompt.length} characters; the limit is ${MAX_PROMPT}.` }
 
-    const found = input.resume === undefined ? undefined : await earlierOf($, input, kind)
+    const found = input.resume === undefined ? undefined : await earlierOf($, input, harness)
     if (found && 'deny' in found) return found
     const earlier = found?.run
     const conversation = found?.conversation
     // A review may go on as the fix: the cached conversation survives a change of access.
     const access: Access = asked ?? earlier?.access ?? 'read'
     if (input.approvals !== undefined && input.approvals !== 'review') return { deny: 'approvals must be "review" or omitted.' }
-    const canReview = kind === 'codex' && access === 'write'
-    if (input.approvals && !canReview) return { deny: 'approvals: "review" is available only for Codex write runs.' }
+    const canReview = harness.can.review && access === 'write'
+    if (input.approvals && !canReview) return { deny: `approvals: "review" is available only for ${anyOf(among.filter(one => one.can.review).map(one => one.name))} write runs.` }
     const review = canReview && (input.approvals ?? earlier?.approvals) === 'review'
 
     const now = await $.clock.now()
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     // "default" is no model name: it means the CLI's own choice, or the earlier run's on a follow-up, and never reaches argv.
-    const model = saved(input.model) || saved(earlier?.model)
-    const wanted = saved(input.effort) || saved(earlier?.effort)
-    // Persistent mode is Codex's alone; Agy would end the run with an error after its row and worktree exist.
-    if (kind === 'agy' && wanted === 'persistent') return { deny: 'effort "persistent" is for Codex with gpt-6.3-astra only; Agy has no persistent mode.' }
-    // An Agy model named with its effort (gemini-4-hydrogen-high) takes no other --effort: the CLI exits before any request.
-    const named = kind === 'agy' ? /-(minimal|low|medium|high|xhigh|max)$/i.exec(model)?.[1]?.toLowerCase() : undefined
-    if (named && wanted && wanted.toLowerCase() !== named)
-      return { deny: `Agy model ${model} already sets effort ${named}. For effort ${wanted}, pass model "${model.slice(0, -named.length)}${wanted}" with no effort.` }
-    const effort = named ? '' : wanted
+    const chosen = harness.settings(saved(input.model) || saved(earlier?.model), saved(input.effort) || saved(earlier?.effort))
+    if ('deny' in chosen) return chosen
+    const { model, effort } = chosen
     // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
-    // A change of model costs the cache, and so does one of effort on Agy and at times on Codex; access does not (README, Follow-ups).
+    // A change of model costs the cache, and so may one of effort; access does not (README, Follow-ups).
     const changed = earlier ? [...(model !== saved(earlier.model) ? ['model'] : []), ...(effort !== saved(earlier.effort) ? ['effort'] : [])] : []
     const warmth = earlier ? cacheStateOf(earlier, now) : undefined
     const cache = earlier && warmth ? withChangedSettings(warmth, earlier.id, changed, kind) : undefined
@@ -971,12 +765,9 @@ export const register: Register = (on, options) => {
         : { cwd: input.cwd }
     if ('deny' in place) return { deny: place.deny }
     const cwd = await absolute($, place.cwd)
-    const launch = await (kind === 'codex' ? codexLaunch($) : agyLaunch($))
+    const launch = await launchOf($, harness)
     const project = await projectOf($, place.cwd)
     const home = await homeOf($).catch(() => undefined)
-    const reads = [project.main, ...(home ? AGY_SKILLS.map(path => `${home}/${path}`) : [])]
-      .filter((path): path is string => !!path)
-      .map(path => path.replace(/\\/g, '/'))
     const windows = await onWindows($)
     const session = await $.session.id().catch(() => undefined)
     const outputPath = home ? `${home}/.claude/harness-seer/output/${session ?? 'local'}/${id}.txt` : undefined
@@ -1013,8 +804,8 @@ export const register: Register = (on, options) => {
       throw err
     })
 
-    const brief = launchNote(id, kind, access, place, launch.shell, project, earlier, effort, review) + prompt
-    const { argv, input: stdin } = argvFor(kind, model, effort, brief, access, launch.exe, windows, reads, conversation, review)
+    const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review) + prompt
+    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, review })
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
@@ -1070,7 +861,7 @@ export const register: Register = (on, options) => {
           exitCode: code,
           ...preview(answer || diagnostics),
           ...(outputError ? { outputError } : {}),
-          // Codex's closing figure covers the whole conversation; a follow-up's own share comes from the log.
+          // A closing figure covers the whole conversation; a follow-up's own share comes from the log.
           ...(earlier ? {} : { tokens: tokensOf(recent) }),
           summary: failure || summarize(recent) || '(no output)',
         })
@@ -1198,7 +989,7 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => (next.called ? { deny: 'harness-seer: tracker failed after the command ran.' } : next(e)))
 
-  // The desktop app's Terminal panel: a Codex or Agy command typed into a tab of its own.
+  // The desktop app's Terminal panel: a harness command typed into a tab of its own.
   // Its end is read from the tab list, as nothing in the conversation reports it.
   on('tool.call', { tool: TERMINAL_RUN }, async ($, e, next) => {
     const input = e as { command?: unknown; title?: unknown }
@@ -1387,7 +1178,7 @@ export const register: Register = (on, options) => {
 
     const card = (run: SharedRun, mine: boolean, prefix: string): RenderElement => {
       const art = critterSvg(run.kind, run.state, lookOf(run), 1.5, !moving.has(run.id), run.task)
-      const hue = KIND_HUE[run.kind]
+      const hue = kindHue(run.kind)
       const live = run.state === 'running'
       const expected = usual(run.kind)
       const fraction = progressOf(run, now, expected)
@@ -1488,7 +1279,7 @@ export const register: Register = (on, options) => {
       live.length && !narrow ? `longest ${clock(longest)}` : '',
     ].filter(Boolean)
 
-    // One line a harness: each window in a fixed-width column, so the Codex and Agy lines align, then
+    // One line a harness: each window in a fixed-width column, so the lines align, then
     // when the soonest half-used window resets.
     const limitLine = (
       key: string,
@@ -1537,41 +1328,18 @@ export const register: Register = (on, options) => {
         </Box>
       )
     }
-    const codexLine = codexUse
-      ? limitLine(
-          'codex',
-          `Codex ${usageShows}`,
-          KIND_HUE.codex,
-          [codexUse.primary, codexUse.secondary]
-            .filter((one): one is Limit => Boolean(one))
-            .map(part => ({ name: windowName(part.windowMinutes), part })),
-          codexUse.seenAt,
-          STALE_LIMITS_MS,
-        )
-      : null
-    // Agy reports several model groups; only Gemini's windows show, in Codex's 5h-then-7D order.
-    const agyGroup = agyUse ? (agyUse.groups.find(group => /gemini/i.test(group.name)) ?? agyUse.groups[0]) : undefined
-    const agyLine = agyUse
-      ? limitLine(
-          'agy',
-          `Agy ${usageShows}`,
-          KIND_HUE.agy,
-          (agyGroup?.windows ?? []).map(part => ({ name: windowName(part.windowMinutes), part })),
-          agyUse.seenAt,
-          // Asked every 5 minutes: older figures, or a failed ask, say so beside them.
-          AGY_EVERY_MS * 3,
-          agyNote,
-        )
-      : agyNote
-        ? (
-            <Text key="agy" size="footnote" color={MUTED} wrap="truncate-end">
-              <Text color={KIND_HUE.agy} bold>
-                Agy
-              </Text>{' '}
-              {agyNote}
-            </Text>
-          )
-        : null
+    const planLines = among.map(one => {
+      const use = one.plan?.shown()
+      if (use?.windows) return limitLine(one.id, `${one.name} ${usageShows}`, one.look.hue, use.windows.items, use.windows.seenAt, use.windows.staleAfter, use.note)
+      return use?.note ? (
+        <Text key={one.id} size="footnote" color={MUTED} wrap="truncate-end">
+          <Text color={one.look.hue} bold>
+            {one.name}
+          </Text>{' '}
+          {use.note}
+        </Text>
+      ) : null
+    })
 
     return (
       <Box flexDirection="column" backgroundColor={Svg ? BG : undefined} paddingX={Svg ? 1 : 0}>
@@ -1595,8 +1363,7 @@ export const register: Register = (on, options) => {
             ) : null}
           </Box>
         </Box>
-        {codexLine}
-        {agyLine}
+        {planLines}
         <Box key="gap" height={1} />
         {list.length === 0 ? <Text color={MUTED}>No runs in this session yet.</Text> : null}
         {sorted(list).map(run => card(run, true, ''))}

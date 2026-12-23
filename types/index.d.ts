@@ -1,4 +1,7 @@
-export type Kind = 'codex' | 'agy' | 'claude' | 'shell'
+/** The CLIs the mod runs; each has a file in hooks/harness. */
+export type HarnessId = 'codex' | 'agy'
+
+export type Kind = HarnessId | 'claude' | 'shell'
 
 export type RunState = 'running' | 'done' | 'failed' | 'cancelled' | 'lost'
 
@@ -27,7 +30,7 @@ export type Run = {
   tabId?: string
   /** Tokens served from cache, out of `tokens`. */
   cached?: number
-  /** The harness's own log this run's usage comes from (a Codex rollout file or an Agy conversation id). */
+  /** The harness's own log this run's usage comes from (a session file or a conversation id). */
   logId?: string
   /** Which of its kind's characters draws this run (a hat and a coat). */
   look?: number

@@ -1,12 +1,19 @@
 // Pure rules: what counts as a run, how a run ends, what other sessions see.
 
-import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
+import type { HarnessId, Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
+import { HARNESSES, harnessById, harnessFor } from './harness'
+import { jsonLines } from './harness/shared'
+import type { Harness, LogUsage } from './harness/types'
+
+export { codexLimits, codexLogUsage } from './harness/codex'
+export { agyGroupName, agyLimits, agyLogUsage } from './harness/agy'
+export { windowName } from './harness/shared'
 
 export const QUIET_AFTER_MS = 90_000
 export const FORGET_AFTER_MS = 24 * 60 * 60 * 1000
 const MAX_SHARED_RUNS = 30
 const MAX_READ_RUNS = 200
-const KINDS: readonly Kind[] = ['codex', 'agy', 'claude', 'shell']
+const KINDS: readonly Kind[] = [...HARNESSES.map(one => one.id), 'claude', 'shell']
 const STATES: readonly RunState[] = ['running', 'done', 'failed', 'cancelled', 'lost']
 export const TASKS: readonly Task[] = ['review', 'explore', 'code']
 
@@ -14,26 +21,37 @@ export const TASKS: readonly Task[] = ['review', 'explore', 'code']
 // `env` takes `-u NAME`, short and long flags and `NAME=value` before the program it runs.
 const ENV = String.raw`env(?:\s+(?:-u\s+[\w.-]+|-[iS0]|--[\w-]+(?:=\S*)?|[A-Za-z_]\w*=\S*))*`
 const WRAPPER = String.raw`(?:(?:cmd(?:\.exe)?\s+/c|(?:pwsh|powershell|bash|sh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?|npx(?:\s+-\w+)*|bunx|bun\s+x|call|start(?:\s+/\w+)*|time|nohup|${ENV})\s+["']?)*`
-const NAME = String.raw`(codex|agy)(?:\.exe|\.cmd)?`
 // Each folder ends in exactly one slash and holds none, so a path splits one way only: no backtracking blow-up.
 const DIRS = String.raw`(?:[\w.:~$-]*[\\/])*`
-// A quoted path may hold spaces after its first part ("C:/Program Files/..."), and must close right after the name.
-const quotedPath = (q: string) => String.raw`${q}(?:[^${q}\\/\s]*(?:[\\/][^${q}\\/\n]*)*[\\/])?${NAME}${q}`
-const PROGRAM = `(?:${quotedPath('"')}|${quotedPath("'")}|["']?${DIRS}${NAME}["']?)`
-// Every subcommand of codex 0.177 and agy 1.5 but those that start an agent: codex's exec, e, review, resume and fork.
-const NO_AGENT = [
-  'help|login|logout|update|mcp|plugins?|agents?|remote-control|completion|install|doctor|changelog|usage',
-  'models?|features|debug|conversations|archive|unarchive|delete|queue|migrate-rollouts|migrate-nfs-db',
-  'app|app-server|exec-server|sandbox|acp|mic-serve',
-].join('|')
+// Subcommands that start no agent in any of the CLIs; each harness adds its own.
+const NO_AGENT = 'help|login|logout|update|mcp|plugins?|agents?|completion|install|doctor|models?|app|sandbox|acp'
 // Asking for help or a version, or a subcommand that starts no agent, is not a run: `codex exec resume --help`,
 // `agy models`. Only bare words before a quote or separator count, so a prompt that mentions --help is still a run.
-const AFTER = String.raw`\s+(?![^"'\`;|&)\n]*(?<!\S)(?:--(?:version|help)|-[hV])(?![\w-]))(?!(?:${NO_AGENT})(?![\w-]))\S`
-const SHELL_CALL = new RegExp(
+const shellCall = (among: readonly Harness[]): RegExp => {
+  const name = String.raw`(${among.map(one => one.id).join('|')})(?:\.exe|\.cmd)?`
+  // A quoted path may hold spaces after its first part ("C:/Program Files/..."), and must close right after the name.
+  const quotedPath = (q: string) => String.raw`${q}(?:[^${q}\\/\s]*(?:[\\/][^${q}\\/\n]*)*[\\/])?${name}${q}`
+  const program = `(?:${quotedPath('"')}|${quotedPath("'")}|["']?${DIRS}${name}["']?)`
+  const noAgent = [NO_AGENT, ...among.flatMap(one => one.shell.noAgent)].join('|')
+  const after = String.raw`\s+(?![^"'\`;|&)\n]*(?<!\S)(?:--(?:version|help)|-[hV])(?![\w-]))(?!(?:${noAgent})(?![\w-]))\S`
   // Blanks after a command position are spaces or tabs only, so a run of newlines is not rescanned from each one.
-  String.raw`(?:^|[;|(\n{]|&&)[ \t]*(?:&[ \t]*)?` + WRAPPER + PROGRAM + AFTER,
-  'i',
-)
+  return new RegExp(String.raw`(?:^|[;|(\n{]|&&)[ \t]*(?:&[ \t]*)?` + WRAPPER + program + after, 'i')
+}
+const inScript = (among: readonly Harness[]): RegExp =>
+  new RegExp([String.raw`["'\`](${among.map(one => one.id).join('|')})(?:\.exe)?["'\`]`, ...among.map(one => String.raw`\b(${one.id})${one.shell.inScript}`)].join('|'), 'i')
+/** Builds a pattern once for each set of harnesses asked about. */
+const once = (build: (among: readonly Harness[]) => RegExp) => {
+  const built = new Map<string, RegExp>()
+  return (among: readonly Harness[]): RegExp => {
+    const key = among.map(one => one.id).join()
+    const found = built.get(key) ?? build(among)
+    built.set(key, found)
+    return found
+  }
+}
+const SHELL_CALL = once(shellCall)
+const IN_SCRIPT = once(inScript)
+const namedIn = (hit: RegExpExecArray | null): HarnessId | undefined => hit?.slice(1).find(Boolean)?.toLowerCase() as HarnessId | undefined
 const SCRIPT_FILE = /\.(?:py|ps1|sh|ts|mjs|js)$/i
 // Programs that run the script they are handed; a script named after anything else (cat, grep) is only read.
 const RUNNER = /^(?:uv|uvx|python3?|py|node|bun|bunx|deno|tsx|npx|pwsh|powershell|bash|sh|zsh|cmd|call|source|env|\.)(?:\.exe)?$/i
@@ -50,15 +68,11 @@ const SEPARATOR = /[;|&(\n{]/g
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 // Same length as the command, separators inside quotes made inert, so positions map back to the original.
 const maskQuoted = (command: string) => command.replace(QUOTED, text => text.replace(SEPARATOR, '\u0001'))
-const IN_SCRIPT = /["'`](codex|agy)(?:\.exe)?["'`]|\b(codex) exec\b|\b(agy) --/i
 
-export const harnessOf = (command: string): Kind | undefined => {
+export const harnessOf = (command: string, among: readonly Harness[] = HARNESSES): HarnessId | undefined =>
   // A separator inside quotes is text (`echo "hi; codex exec"`), so it cannot start a command.
   // This also hides `pwsh -c "cd x; codex exec"`, where only the first statement is checked.
-  const hit = SHELL_CALL.exec(maskQuoted(command))
-  const name = hit?.[1] ?? hit?.[2] ?? hit?.[3]
-  return name ? (name.toLowerCase() as Kind) : undefined
-}
+  namedIn(SHELL_CALL(among).exec(maskQuoted(command)))
 
 const wordsOf = (part: string): string[] => [...part.matchAll(WORD)].map(hit => hit[1] ?? hit[2] ?? hit[3] ?? '')
 
@@ -139,11 +153,7 @@ export const expandVars = (command: string, env: Readonly<Record<string, string 
 /** A Git Bash path (`/c/Users/...`) as Windows reads it (`C:/Users/...`); other paths unchanged. */
 export const hostPath = (path: string): string => path.replace(/^\/([a-zA-Z])(?=\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:`)
 
-export const harnessInScript = (text: string): Kind | undefined => {
-  const hit = IN_SCRIPT.exec(text)
-  const name = hit?.[1] ?? hit?.[2] ?? hit?.[3]
-  return name ? (name.toLowerCase() as Kind) : undefined
-}
+export const harnessInScript = (text: string, among: readonly Harness[] = HARNESSES): HarnessId | undefined => namedIn(IN_SCRIPT(among).exec(text))
 
 export const flagValue = (command: string, flags: readonly string[]): string => {
   for (const flag of flags) {
@@ -171,17 +181,11 @@ export const elapsed = (run: Pick<Run, 'startedAt' | 'endedAt'>, now: number): s
   return `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
 }
 
-// How long a prompt cache likely stays warm after a conversation's last request (docs/cache-reuse.md): OpenAI's
-// 30-minute default for Codex; for Agy, about 15 minutes on Gemini (measured, not documented) and Anthropic's
-// 5-minute default on Claude models. Providers may evict sooner or keep longer: an estimate, never a promise.
-const CACHE_WINDOW_MS = { codex: 30 * 60_000, gemini: 15 * 60_000, claude: 5 * 60_000 } as const
-
-/** The likely warm window of a run's prompt cache, or undefined for kinds this mod does not resume. */
-export const cacheWindowMs = (kind: Kind, model: string | undefined): number | undefined => {
-  if (kind === 'codex') return CACHE_WINDOW_MS.codex
-  if (kind === 'agy') return /^claude/i.test(model ?? '') ? CACHE_WINDOW_MS.claude : CACHE_WINDOW_MS.gemini
-  return undefined
-}
+/**
+ * The likely warm window of a run's prompt cache, or undefined for kinds this mod does not resume. Providers may
+ * evict sooner or keep longer (docs/cache-reuse.md): an estimate, never a promise.
+ */
+export const cacheWindowMs = (kind: Kind, model: string | undefined): number | undefined => harnessFor(kind)?.cacheWindowMs(model)
 
 export type CacheState = { lastRequestAt: number; idleMinutes: number; windowMinutes: number; likelyWarm: boolean; advice: string }
 
@@ -205,15 +209,16 @@ export const cacheStateOf = (run: Pick<Run, 'kind' | 'model' | 'state' | 'lastRe
 }
 
 /**
- * A cache state for a resume that changes the effort or model. A new model, or a new effort on Agy, re-reads the
- * conversation uncached. A new effort alone on Codex has both dropped the cache (0.177.0) and kept it (0.178.0), so it
- * only adds a caution to the age-based estimate.
+ * A cache state for a resume that changes the effort or model. A new model, or a new effort on most harnesses, re-reads
+ * the conversation uncached. Where a new effort alone has also been seen to keep the cache, it only adds a caution to
+ * the age-based estimate.
  */
 export const withChangedSettings = (state: CacheState, earlierId: string, changed: readonly string[], kind: Kind): CacheState => {
   if (changed.length === 0) return state
   const differ = `The ${changed.join(' and ')} ${changed.length > 1 ? 'differ' : 'differs'} from run ${earlierId}'s`
-  if (kind === 'codex' && changed.every(one => one === 'effort'))
-    return { ...state, advice: `${state.advice} ${differ}: on Codex that has both kept and dropped the cache, so keep the effort the same to be sure.` }
+  const harness = harnessFor(kind)
+  if (harness?.effortMayKeepCache && changed.every(one => one === 'effort'))
+    return { ...state, advice: `${state.advice} ${differ}: on ${harness.name} that has both kept and dropped the cache, so keep the effort the same to be sure.` }
   return { ...state, likelyWarm: false, advice: `${differ}, so the next call re-reads the whole conversation uncached whatever its age; keep them to reuse the cache.` }
 }
 
@@ -416,7 +421,7 @@ export const applyTabs = (list: readonly Run[], tabs: ReadonlyMap<string, boolea
     return run
   })
 
-/** Tokens a Codex run reported at its end (`tokens used` then a count, on one line or the next). */
+/** Tokens a run reported at its end (`tokens used` then a count, on one line or the next). */
 export const tokensOf = (output: string): number | undefined => {
   const hit = /tokens used[:\s]*([\d,]+)/i.exec(output)
   const n = hit ? Number(hit[1]?.replace(/,/g, '')) : NaN
@@ -424,7 +429,7 @@ export const tokensOf = (output: string): number | undefined => {
 }
 
 // How long a run of a kind usually takes, before this session has finished any.
-const TYPICAL_MS: Readonly<Record<Kind, number>> = { codex: 5 * 60_000, agy: 15 * 60_000, claude: 3 * 60_000, shell: 4 * 60_000 }
+const typicalMs = (kind: Kind): number => harnessFor(kind)?.typicalMs ?? (kind === 'claude' ? 3 * 60_000 : 4 * 60_000)
 
 /** The usual length of a kind's run: the median of the last finished ones, or a default. */
 export const expectedMs = (list: readonly Pick<Run, 'kind' | 'state' | 'startedAt' | 'endedAt'>[], kind: Kind): number => {
@@ -434,8 +439,8 @@ export const expectedMs = (list: readonly Pick<Run, 'kind' | 'state' | 'startedA
     .filter(span => span > 0)
     .slice(-9)
     .sort((a, b) => a - b)
-  if (spans.length < 2) return TYPICAL_MS[kind]
-  return Math.max(15_000, spans[Math.floor(spans.length / 2)] ?? TYPICAL_MS[kind])
+  if (spans.length < 2) return typicalMs(kind)
+  return Math.max(15_000, spans[Math.floor(spans.length / 2)] ?? typicalMs(kind))
 }
 
 /**
@@ -448,50 +453,6 @@ export const progressOf = (run: Pick<Run, 'state' | 'startedAt' | 'endedAt'>, no
   const usual = Math.max(1, expected)
   return span < usual ? 0.9 * (span / usual) : 0.9 + 0.09 * (1 - Math.exp(-(span - usual) / usual))
 }
-
-/** A Codex rate-limit window: how much is used and when it resets. */
-export type Limit = { usedPercent: number; windowMinutes: number; resetsAt?: number }
-export type CodexLimits = { primary?: Limit; secondary?: Limit; seenAt: number }
-
-const limitOf = (value: unknown): Limit | undefined => {
-  const v = value as { used_percent?: unknown; window_minutes?: unknown; resets_at?: unknown } | null
-  if (!v || typeof v.used_percent !== 'number' || typeof v.window_minutes !== 'number') return undefined
-  return {
-    usedPercent: Math.max(0, Math.min(100, v.used_percent)),
-    windowMinutes: v.window_minutes,
-    resetsAt: typeof v.resets_at === 'number' ? v.resets_at * 1000 : undefined,
-  }
-}
-
-/** The last rate limits a Codex session log recorded (`"rate_limits":{"primary":...,"secondary":...}`). */
-export const codexLimits = (log: string, seenAt: number): CodexLimits | undefined => {
-  const at = log.lastIndexOf('"rate_limits":{')
-  if (at < 0) return undefined
-  const lineEnd = log.indexOf('\n', at)
-  const line = log.slice(log.lastIndexOf('\n', at) + 1, lineEnd < 0 ? undefined : lineEnd)
-  try {
-    const find = (node: unknown): unknown => {
-      if (!node || typeof node !== 'object') return undefined
-      const o = node as Record<string, unknown>
-      if (o.rate_limits && typeof o.rate_limits === 'object') return o.rate_limits
-      for (const child of Object.values(o)) {
-        const hit = find(child)
-        if (hit) return hit
-      }
-      return undefined
-    }
-    const limits = find(JSON.parse(line)) as { primary?: unknown; secondary?: unknown } | undefined
-    if (!limits) return undefined
-    const out = { primary: limitOf(limits.primary), secondary: limitOf(limits.secondary), seenAt }
-    return out.primary || out.secondary ? out : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/** A window's name from its length: `5h`, `7D`, `1D`. */
-export const windowName = (minutes: number): string =>
-  minutes === 10080 ? '7D' : minutes === 1440 ? '1D' : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`
 
 /** The next look for a new run of a kind: one past the newest of that kind, so neighbours differ. */
 export const nextLook = (list: readonly Pick<Run, 'kind' | 'look' | 'startedAt'>[], kind: Kind): number => {
@@ -528,7 +489,10 @@ export const taskOfRun = (access: 'read' | 'write', named: Task | undefined): Ta
 const HEREDOC = /<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
 
 // Programs that run what they read on stdin as code: their heredoc is a script, not data.
-const RUNS_STDIN = /(?:^|[\s;&|(])(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|python3?|py|node|bun|deno|ruby|perl|php|xargs|env|codex|agy)(?:\.exe)?(?:\s+-[\w-]+)*\s*$/i
+const RUNS_STDIN = new RegExp(
+  String.raw`(?:^|[\s;&|(])(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|python3?|py|node|bun|deno|ruby|perl|php|xargs|env|${HARNESSES.map(one => one.id).join('|')})(?:\.exe)?(?:\s+-[\w-]+)*\s*$`,
+  'i',
+)
 
 /**
  * A command without the heredoc bodies it feeds to a program as data (`cat > x <<'EOF'`), so the text
@@ -540,52 +504,6 @@ export const withoutHeredocs = (command: string): string =>
     const before = command.slice(command.lastIndexOf('\n', offset) + 1, offset)
     return RUNS_STDIN.test(before) ? match : match.slice(0, match.indexOf('\n'))
   })
-
-/** One Agy model group's windows, as its quota summary reports them. */
-export type AgyGroup = { name: string; windows: Limit[] }
-export type AgyLimits = { groups: AgyGroup[]; seenAt: number }
-
-const AGY_WINDOW_MINUTES: Readonly<Record<string, number>> = { '5h': 300, daily: 1440, weekly: 10080 }
-
-/** A short name for an Agy model group: `Gemini Models` is gemini, `Claude and GPT models` is claude/gpt. */
-export const agyGroupName = (display: string): string => {
-  const name = display.toLowerCase().replace(/\bmodels?\b/g, '').replace(/\s+and\s+/g, '/').replace(/\s+/g, ' ').trim()
-  const short = name.replace(/^gemini \d+(\.\d+)? /, '')
-  return (short || name || 'agy').slice(0, 16)
-}
-
-/**
- * Agy's usage, as `agy --print /usage --output-format json` prints it (`command.data.groups`), as limits per
- * model group; buckets without a window are left out.
- */
-export const agyLimits = (text: string, seenAt: number): AgyLimits | undefined => {
-  try {
-    const data = JSON.parse(text) as { command?: { data?: { groups?: unknown } } }
-    const list = data?.command?.data?.groups
-    if (!Array.isArray(list)) return undefined
-    const groups: AgyGroup[] = []
-    for (const group of list.slice(0, 8) as { name?: unknown; buckets?: unknown }[]) {
-      if (!Array.isArray(group?.buckets)) continue
-      const windows: Limit[] = []
-      for (const bucket of group.buckets.slice(0, 8) as { window?: unknown; remaining_fraction?: unknown; reset_time?: unknown; disabled?: unknown }[]) {
-        const minutes = AGY_WINDOW_MINUTES[String(bucket?.window ?? '')]
-        if (!minutes || bucket.disabled === true) continue
-        // An unused window resets at the epoch, which means no reset is pending.
-        const reset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN
-        const resetsAt = Number.isFinite(reset) && reset > 0 ? reset : undefined
-        // A bucket that reports no fraction but a reset time is used up until then.
-        const left = typeof bucket.remaining_fraction === 'number' ? bucket.remaining_fraction : resetsAt ? 0 : undefined
-        if (left === undefined || !Number.isFinite(left)) continue
-        windows.push({ usedPercent: Math.max(0, Math.min(100, (1 - left) * 100)), windowMinutes: minutes, resetsAt })
-      }
-      windows.sort((a, b) => a.windowMinutes - b.windowMinutes)
-      if (windows.length > 0) groups.push({ name: agyGroupName(String(group.name ?? '')), windows })
-    }
-    return groups.length > 0 ? { groups, seenAt } : undefined
-  } catch {
-    return undefined
-  }
-}
 
 // Paths name the user, their projects and files: `C:\Users\me\x`, `/c/Users/me/x`, `~/x`, `/home/me/x`, `./a/b.py`, `a/b.py`.
 // A quoted path is taken whole first, so a space in a folder name (`C:\Users\Jane Doe\x`) leaves nothing behind.
@@ -623,97 +541,17 @@ export const redact = (text: string): string =>
     .replace(/(?<![\w.])\.(?:env|npmrc|netrc|pypirc|git-credentials|aws|ssh)\b[\w.-]*/gi, '…')
     .replace(/…(?:\s*…)+/g, '…')
 
-/** What a harness's own log says a run used: tokens in all, the cached share, and the model it ran. */
-export type LogUsage = { startedAt?: number; lastAt?: number; tokens: number; cached: number; model?: string; effort?: string }
-
-const lines = (text: string) => text.split('\n').filter(line => line.trim().startsWith('{'))
-
-/** A Codex session log (`~/.codex/sessions/.../rollout-*.jsonl`): its start, last token totals and model. */
-export const codexLogUsage = (text: string): LogUsage | undefined => {
-  let startedAt: number | undefined
-  let lastAt: number | undefined
-  let model: string | undefined
-  let effort: string | undefined
-  let tokens = 0
-  let cached = 0
-  for (const line of lines(text)) {
-    try {
-      const row = JSON.parse(line) as { timestamp?: unknown; type?: unknown; payload?: Record<string, unknown> }
-      if (typeof row.timestamp === 'string') {
-        const at = Date.parse(row.timestamp)
-        if (Number.isFinite(at)) {
-          startedAt ??= at
-          lastAt = at
-        }
-      }
-      const payload = row.payload ?? {}
-      // A resumed conversation may change both: the latest turn's are the ones in use.
-      if (row.type === 'turn_context') {
-        if (typeof payload.model === 'string') model = payload.model
-        const raw = payload.effort ?? payload.reasoning_effort
-        if (typeof raw === 'string') effort = raw
-      }
-      // The last running total is the run's total.
-      const info = (payload.info ?? payload) as { total_token_usage?: { total_tokens?: unknown; cached_input_tokens?: unknown } }
-      const total = info.total_token_usage
-      if (total && typeof total.total_tokens === 'number') {
-        tokens = total.total_tokens
-        cached = typeof total.cached_input_tokens === 'number' ? total.cached_input_tokens : 0
-      }
-    } catch {
-      // A line cut off while Codex writes it.
-    }
-  }
-  return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached, model, effort }
-}
-
-/** An Agy conversation transcript (`brain/<id>/.system_generated/logs/transcript.jsonl`): its start and summed tokens. */
-export const agyLogUsage = (text: string): LogUsage | undefined => {
-  let startedAt: number | undefined
-  let lastAt: number | undefined
-  let tokens = 0
-  let cached = 0
-  for (const line of lines(text)) {
-    try {
-      const step = JSON.parse(line) as { created_at?: unknown; input_tokens?: unknown; cache_read_tokens?: unknown; output_tokens?: unknown }
-      if (typeof step.created_at === 'string') {
-        const at = Date.parse(step.created_at)
-        if (Number.isFinite(at)) {
-          startedAt ??= at
-          lastAt = at
-        }
-      }
-      const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
-      const read = num(step.cache_read_tokens)
-      tokens += num(step.input_tokens) + read + num(step.output_tokens)
-      cached += read
-    } catch {
-      // A step cut off while Agy writes it.
-    }
-  }
-  return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached }
-}
-
-/** How a run's brief starts. Both CLIs log it, so a log with it is that run's and no other's. */
+/** How a run's brief starts. The CLIs log it, so a log with it is that run's and no other's. */
 export const runMark = (id: string): string => `Launcher note: this is run ${id}.`
 
-// Any run's mark at the start of a logged prompt; Agy logs a plan-mode prompt with `/plan ` before it.
-const MARK = /^(?:<USER_REQUEST>\s*)?(?:\/plan\s+)?Launcher note: this is run ([\w-]+)\./
+// Any run's mark at the start of a logged prompt.
+const MARK = /^Launcher note: this is run ([\w-]+)\./
 
 /** The run whose brief a log line holds, when the line is a user's message that starts with one. */
-const markIn = (kind: Kind, line: string): string | undefined => {
+const markIn = (harness: Harness, line: string): string | undefined => {
   if (!line.includes('Launcher note: this is run ')) return undefined
   try {
-    const row = JSON.parse(line) as {
-      type?: unknown
-      source?: unknown
-      content?: unknown
-      payload?: { type?: unknown; role?: unknown; content?: { text?: unknown }[] }
-    }
-    if (kind === 'agy') return row.type === 'USER_INPUT' && typeof row.content === 'string' ? MARK.exec(row.content)?.[1] : undefined
-    if (row.type !== 'response_item' || row.payload?.type !== 'message' || row.payload.role !== 'user') return undefined
-    const first = Array.isArray(row.payload.content) ? row.payload.content[0]?.text : undefined
-    return typeof first === 'string' ? MARK.exec(first)?.[1] : undefined
+    return MARK.exec(harness.log.message(JSON.parse(line)) ?? '')?.[1]
   } catch {
     return undefined
   }
@@ -723,38 +561,21 @@ const markIn = (kind: Kind, line: string): string | undefined => {
  * What one run used, from a log that may hold several runs of one conversation: the part from its own brief to
  * the next run's. Undefined when the log does not hold that run's brief, so it is not that run's log.
  */
-export const runLogUsage = (kind: 'codex' | 'agy', text: string, id: string): LogUsage | undefined => {
-  const all = lines(text)
-  const marks = all.map(line => markIn(kind, line))
+export const runLogUsage = (kind: HarnessId, text: string, id: string): LogUsage | undefined => {
+  const harness = harnessById(kind)
+  const all = jsonLines(text)
+  const marks = all.map(line => markIn(harness, line))
   const from = marks.indexOf(id)
   if (from < 0) return undefined
   const next = marks.findIndex((mark, at) => at > from && mark !== undefined && mark !== id)
-  const upTo = next < 0 ? all : all.slice(0, next)
-  if (kind === 'agy') return agyLogUsage(upTo.slice(from).join('\n'))
-  // Codex counts up over the whole conversation, so what came before the brief is taken off.
-  const total = codexLogUsage(upTo.join('\n'))
-  const before = codexLogUsage(all.slice(0, from).join('\n'))
-  if (!total) return undefined
-  return {
-    ...total,
-    tokens: Math.max(0, total.tokens - (before?.tokens ?? 0)),
-    cached: Math.max(0, total.cached - (before?.cached ?? 0)),
-    // Codex logs a turn's model and effort just before its brief, so the next run's are in this part of the log too.
-    model: before?.model ?? total.model,
-    effort: before?.effort ?? total.effort,
-  }
+  return harness.log.share(next < 0 ? all : all.slice(0, next), from)
 }
 
-const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/
-
-/** The id a CLI resumes a conversation by, from a run's log: in a Codex rollout's file name, or Agy's folder name itself. */
-export const conversationOf = (kind: 'codex' | 'agy', logId: string | undefined): string | undefined => {
-  if (!logId) return undefined
-  return new RegExp(kind === 'codex' ? `-(${UUID.source})\\.jsonl$` : `^(${UUID.source})$`, 'i').exec(logId)?.[1]
-}
+/** The id a CLI resumes a conversation by, from the name of a run's log. */
+export const conversationOf = (kind: HarnessId, logId: string | undefined): string | undefined => (logId ? harnessById(kind).log.conversation(logId) : undefined)
 
 /** Why a run cannot be continued, or undefined when it can; whether its folder is still there is checked apart. */
-export const resumeRefusal = (list: readonly Run[], id: string, harness: 'codex' | 'agy'): string | undefined => {
+export const resumeRefusal = (list: readonly Run[], id: string, harness: HarnessId): string | undefined => {
   const run = list.find(one => one.id === id)
   if (!run) return `No run in this session has id ${id}.`
   if (run.source !== 'tool') return `Run ${id} was not started by the run tool, so it cannot be resumed.`
