@@ -167,7 +167,7 @@ export const codex: Harness = {
   },
   settings: (model, effort) => ({ model, effort }),
   efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
-  can: { review: true },
+  can: { write: true, review: true, readMain: true, nameConversation: false },
 
   notes({ access, shell }) {
     const lines = shell ? [`Your shell is ${shell}.`] : []

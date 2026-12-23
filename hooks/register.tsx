@@ -5,7 +5,7 @@ import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../typ
 import { BG, EMPTY, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg, kindHue } from './art'
 import { HARNESSES, harnessFor, isHarnessId, refreshPlan } from './harness'
 import { MAX_LOG, homeOf, onWindows, whereIs } from './harness/shared'
-import type { Access, Harness, Launch, Limit, LogUsage } from './harness/types'
+import type { Access, Harness, Launch, Limit, LogUsage, Options } from './harness/types'
 import type { TaskEnd } from './logic'
 import {
   agentState,
@@ -19,6 +19,7 @@ import {
   asTask,
   compactCount,
   countRunning,
+  creditText,
   elapsed,
   expectedMs,
   expandVars,
@@ -242,7 +243,7 @@ const launchNote = (
       `You are in a new git worktree, ${place.worktree}, on branch ${place.branch}, made from the caller's HEAD. Uncommitted and git-ignored files of the caller's checkout are not here: read any brief by the absolute path you were given.`,
     )
   }
-  if (project.guide && !earlier) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
+  if (project.guide && harness.can.readMain && !earlier) lines.push(`This project's instructions are not in your folder: read ${project.guide} first.`)
   lines.push(...harness.notes(facts))
   lines.push(
     "Work to this brief's finish line: the result, what must not change, the check that proves it is done and the evidence to print; do not edit that check, and if the brief gives a time or plan-percent budget, plan within it and stop to report before you exceed it.",
@@ -424,6 +425,7 @@ const syncUsageOnce = async ($: EngineInterface) => {
         ...(lastRequestAt ? { lastRequestAt } : {}),
         tokens: found.tokens || run.tokens,
         cached: found.cached,
+        ...(found.credits === undefined ? {} : { credits: found.credits }),
         ...(found.model && (!run.model || run.model === 'default') ? { model: found.model } : {}),
         // The log wins: a CLI may quietly run another level when the model lacks the one asked for.
         ...(found.effort ? { effort: found.effort } : {}),
@@ -570,9 +572,9 @@ const specOf = (kind: Kind, typed: string) => {
 }
 
 /** Which harness a shell command runs, looking one level into a script it names. */
-const kindOfCommand = async ($: EngineInterface, typed: string): Promise<Kind | undefined> => {
+const kindOfCommand = async ($: EngineInterface, typed: string, among: readonly Harness[]): Promise<Kind | undefined> => {
   const command = withoutHeredocs(typed)
-  const direct = harnessOf(command)
+  const direct = harnessOf(command, among)
   if (direct) return direct
   // `S=/x; python $S/a.py` names its script through a variable; put the values in before reading.
   let expanded = command
@@ -583,7 +585,7 @@ const kindOfCommand = async ($: EngineInterface, typed: string): Promise<Kind | 
     // A Git Bash path (`/c/Users/...`) is tried as written, then as Windows spells it.
     for (const candidate of new Set([path, hostPath(path)])) {
       try {
-        const inside = harnessInScript(await $.fs.read(candidate))
+        const inside = harnessInScript(await $.fs.read(candidate), among)
         if (inside) return inside
         break
       } catch {
@@ -605,13 +607,13 @@ const clock = (ms: number) => {
 const anyOf = (words: readonly string[]) => (words.length > 1 ? `${words.slice(0, -1).join(', ')} or ${words.at(-1)}` : (words[0] ?? ''))
 
 /** The `run` tool as the model reads it, each harness adding what is true of it alone. */
-const runTool = (among: readonly Harness[]) => {
+const runTool = (among: readonly Harness[], options: Options) => {
   const parts = among.map(one => one.tool)
   const each = (pick: (part: Harness['tool']) => string | undefined) => parts.map(pick).filter((text): text is string => !!text)
   const sentences = (pick: (part: Harness['tool']) => string | undefined) => each(pick).map(text => ` ${text}`).join('')
   return {
     description:
-      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach)} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.`,
+      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach?.(options))} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.`,
     efforts: [...new Set(among.flatMap(one => one.efforts))],
     effort: `${each(part => part.effort).join(', and ')}.${sentences(part => part.effortMore)}`,
     approvals: `${sentences(part => part.approvals).trim()} Inherited on write resumes. Otherwise escalation is refused.`,
@@ -623,7 +625,9 @@ export const register: Register = (on, options) => {
   // Usage reads as percent used by default, as Claude shows it; `left` reads it as Codex does.
   const usageShows: 'used' | 'left' = (options as { usageShows?: unknown } | undefined)?.usageShows === 'left' ? 'left' : 'used'
 
-  const among = HARNESSES
+  const settings: Options = (options as Options | undefined) ?? {}
+  const among = HARNESSES.filter(one => !one.off?.(settings))
+  const off = HARNESSES.filter(one => !among.includes(one))
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -631,7 +635,7 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     await update($, runs, list => markReloaded(list, id => stops.has(id), now))
     await $.command.register({ name: 'runs', description: `Show ${among.map(one => one.name).join(', ')}, subagent and background runs in a pane` })
-    const tool = runTool(among)
+    const tool = runTool(among, settings)
     await $.tool.register({
       name: 'run',
       isDeferred: false,
@@ -639,7 +643,12 @@ export const register: Register = (on, options) => {
       inputSchema: {
         type: 'object',
         properties: {
-          harness: { type: 'string', enum: among.map(one => one.id) },
+          harness: {
+            type: 'string',
+            // One that is off stays listed, so a call for it reaches the answer that says how to turn it on.
+            enum: HARNESSES.map(one => one.id),
+            ...(off.length ? { description: `Off on this computer: ${off.map(one => one.id).join(', ')}.` } : {}),
+          },
           prompt: { type: 'string', description: 'The full brief for the external agent.' },
           title: { type: 'string', description: 'Short label for the pane.' },
           model: { type: 'string', description: 'Model id; omit for the CLI default.' },
@@ -723,6 +732,10 @@ export const register: Register = (on, options) => {
       resume?: unknown
     }
     const harness = among.find(one => one.id === input.harness)
+    if (!harness) {
+      const why = off.find(one => one.id === input.harness)?.off?.(settings)
+      if (why) return { deny: why }
+    }
     if (!harness) return { deny: `harness must be ${anyOf(among.map(one => `"${one.id}"`))}.` }
     const asked = input.access
     if (asked !== undefined && asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
@@ -739,6 +752,8 @@ export const register: Register = (on, options) => {
     const conversation = found?.conversation
     // A review may go on as the fix: the cached conversation survives a change of access.
     const access: Access = asked ?? earlier?.access ?? 'read'
+    if (access === 'write' && !harness.can.write)
+      return { deny: `${harness.name} has read runs only, since its write limits are not proven. Use ${anyOf(among.filter(one => one.can.write).map(one => one.id))} to write.` }
     if (input.approvals !== undefined && input.approvals !== 'review') return { deny: 'approvals must be "review" or omitted.' }
     const canReview = harness.can.review && access === 'write'
     if (input.approvals && !canReview) return { deny: `approvals: "review" is available only for ${anyOf(among.filter(one => one.can.review).map(one => one.name))} write runs.` }
@@ -748,7 +763,7 @@ export const register: Register = (on, options) => {
     const id = newId(kind, now)
     const saved = (value: string | undefined) => (value && value !== 'default' ? value : '')
     // "default" is no model name: it means the CLI's own choice, or the earlier run's on a follow-up, and never reaches argv.
-    const chosen = harness.settings(saved(input.model) || saved(earlier?.model), saved(input.effort) || saved(earlier?.effort))
+    const chosen = harness.settings(saved(input.model) || saved(earlier?.model), saved(input.effort) || saved(earlier?.effort), settings)
     if ('deny' in chosen) return chosen
     const { model, effort } = chosen
     // Advice only: a cold resume still runs, but the caller learns it sends the whole conversation again.
@@ -771,6 +786,7 @@ export const register: Register = (on, options) => {
     const windows = await onWindows($)
     const session = await $.session.id().catch(() => undefined)
     const outputPath = home ? `${home}/.claude/harness-seer/output/${session ?? 'local'}/${id}.txt` : undefined
+    const newConversation = harness.can.nameConversation && !conversation ? crypto.randomUUID() : undefined
     // Held until the run ends, and taken with no await after the check, so two calls at once cannot both pass.
     if (conversation) {
       if (resuming.has(conversation)) return { deny: `The conversation of run ${earlier?.id} is already being continued.` }
@@ -798,14 +814,14 @@ export const register: Register = (on, options) => {
       ...(review ? { approvals: 'review' as const } : {}),
       cwd,
       // Its log is the earlier run's, which began long before this run, so it is named here and not searched for.
-      ...(earlier ? { resumes: earlier.id, logId: earlier.logId } : {}),
+      ...(earlier ? { resumes: earlier.id, logId: earlier.logId } : newConversation ? { logId: newConversation } : {}),
     }).catch(err => {
       release()
       throw err
     })
 
     const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review) + prompt
-    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, review })
+    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, options: settings })
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
@@ -878,14 +894,17 @@ export const register: Register = (on, options) => {
           const where = place.worktree
             ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there.`
             : ''
+          // The caller hears what a paid run cost.
+          if (harness.off) await syncUsage($)
           const ended = (await read($, runs)).find(one => one.id === id)
           const cache = ended ? cacheStateOf(await withLastRequest($, ended), await $.clock.now()) : undefined
           const window = cache ? ` within about ${cache.windowMinutes} min, while its prompt cache is likely warm` : ''
           const fix = ` To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
           // Only a finished run has an answer to ask about; a failed one may have sent no request at all.
           const again = state === 'done' ? ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less.${fix}` : fix
+          const cost = ended?.credits ? ` It used ${ended.credits.toFixed(2)} AI credits.` : ''
           const saved = outputError || `Full output: ${outputPath}`
-          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${where} Read it with ${RESULT_TOOL}. ${saved}\n${again}` })
+          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${cost}${where} Read it with ${RESULT_TOOL}. ${saved}\n${again}` })
         }
       } catch {
         // The row shows the end; only the notice is lost.
@@ -931,7 +950,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const input = e as { command?: unknown; run_in_background?: unknown; description?: unknown }
     const command = String(input.command ?? '')
-    const harness = await kindOfCommand($, command)
+    const harness = await kindOfCommand($, command, among)
     const asked = input.run_in_background === true
     let id: string | undefined
 
@@ -996,7 +1015,7 @@ export const register: Register = (on, options) => {
     const command = String(input.command ?? '')
     let id: string | undefined
     try {
-      const kind = await kindOfCommand($, command)
+      const kind = await kindOfCommand($, command, among)
       if (kind) {
         const now = await $.clock.now()
         id = newId(kind, now)
@@ -1188,7 +1207,7 @@ export const register: Register = (on, options) => {
       const spec = [run.model, run.effort].filter(word => word && word !== 'default').map(redact).join(' ')
       // Tokens are what a harness run costs; a shell task spends none, so it shows none.
       const cachedShare = run.tokens && run.cached ? Math.round((run.cached / run.tokens) * 100) : 0
-      const usage = run.kind === 'shell' || !run.tokens ? '' : `${compactCount(run.tokens)} tok${cachedShare ? ` (${cachedShare}% cached)` : ''}`
+      const usage = run.kind === 'shell' || !run.tokens ? '' : `${compactCount(run.tokens)} tok${cachedShare ? ` (${cachedShare}% cached)` : ''}${run.credits ? ` · ${creditText(run.credits)}` : ''}`
       const end =
         mine && live
           ? stops.has(run.id)
@@ -1272,10 +1291,12 @@ export const register: Register = (on, options) => {
     const counted = all ? [...list, ...elsewhere.flatMap(one => one.runs)] : list
     const live = counted.filter(run => run.state === 'running')
     const tokens = counted.reduce((sum, run) => sum + (run.tokens ?? 0), 0)
+    const credits = counted.reduce((sum, run) => sum + (run.credits ?? 0), 0)
     const longest = live.reduce((most, run) => Math.max(most, now - run.startedAt), 0)
     const facts = [
       `${live.length} running`,
       tokens ? `${compactCount(tokens)} tok` : '',
+      credits ? creditText(credits) : '',
       live.length && !narrow ? `longest ${clock(longest)}` : '',
     ].filter(Boolean)
 

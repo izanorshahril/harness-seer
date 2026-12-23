@@ -282,6 +282,9 @@ export const trimRuns = <R extends Pick<Run, 'state'>>(list: readonly R[], max: 
 export const compactCount = (n: number): string =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
 
+/** AI credits as the pane writes them: `0.12 cr`, `<0.01 cr`, `31.5 cr`. */
+export const creditText = (credits: number): string => (credits < 0.01 ? '<0.01 cr' : `${credits < 10 ? credits.toFixed(2) : credits.toFixed(1)} cr`)
+
 /** A session's folder name for other sessions; a home folder is shown as `home`, not as the user's name. */
 export const projectName = (path: string): string => {
   if (/(?:^|[\\/])(?:Users|home)[\\/][^\\/]+[\\/]?$/i.test(path) || /^~[\\/]?$/.test(path)) return 'home'
@@ -310,6 +313,7 @@ export const share = (session: string, project: string, updatedAt: number, list:
       summary: run.source === 'agent' || run.taskId || run.tabId ? redact(run.summary).slice(0, 200) : '',
       tokens: run.tokens,
       cached: run.cached,
+      credits: run.credits,
       steps: run.steps,
       look: run.look,
       task: run.task,
@@ -347,6 +351,7 @@ export const asSharedSession = (value: unknown): SharedSession | undefined => {
       summary: text(run.summary, 200),
       tokens: count(run.tokens),
       cached: count(run.cached),
+      credits: count(run.credits),
       steps: count(run.steps),
       look: count(run.look),
       task: asTask(run.task),

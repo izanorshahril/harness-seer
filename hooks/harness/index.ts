@@ -5,9 +5,10 @@ import type { EngineInterface } from 'claude-code'
 import type { HarnessId, Kind } from '../../types'
 import { agy, refreshAgyPlan } from './agy'
 import { codex, refreshCodexPlan } from './codex'
+import { copilot } from './copilot'
 import type { Harness } from './types'
 
-const BY_ID: Readonly<Record<HarnessId, Harness>> = { codex, agy }
+const BY_ID: Readonly<Record<HarnessId, Harness>> = { codex, agy, copilot }
 
 /** Every harness, in the order the pane and the band show them. */
 export const HARNESSES: readonly Harness[] = Object.values(BY_ID)
@@ -26,5 +27,8 @@ export async function refreshPlan($: EngineInterface, id: HarnessId): Promise<vo
       return refreshCodexPlan($)
     case 'agy':
       return refreshAgyPlan($)
+    case 'copilot':
+      // Paid per use: it has no plan window to show.
+      return
   }
 }

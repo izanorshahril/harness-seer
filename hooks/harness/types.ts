@@ -7,6 +7,9 @@
 
 import type { HarnessId } from '../../types'
 
+/** The plugin's options, as its owner set them. */
+export type Options = Readonly<Record<string, unknown>>
+
 export type Access = 'read' | 'write'
 
 /** What the host knows when a program is looked for: every match on PATH, in order. */
@@ -29,6 +32,9 @@ export type Ask = {
   main?: string
   /** The conversation to continue. */
   conversation?: string
+  /** The id for a new conversation, for a harness that takes one. */
+  newConversation?: string
+  options: Options
   /** The CLI may approve commands outside its sandbox by itself. */
   review: boolean
 }
@@ -45,7 +51,7 @@ export type Limit = { usedPercent: number; windowMinutes: number; resetsAt?: num
 export type PlanUse = { windows?: { items: { name: string; part: Limit }[]; seenAt: number; staleAfter: number }; note: string }
 
 /** What a harness's own log says a run used: tokens in all, the cached share, and the model it ran. */
-export type LogUsage = { startedAt?: number; lastAt?: number; tokens: number; cached: number; model?: string; effort?: string }
+export type LogUsage = { startedAt?: number; lastAt?: number; tokens: number; cached: number; model?: string; effort?: string; /** AI credits of $0.01, for a harness paid per use. */ credits?: number }
 
 export type Palette = Readonly<Record<string, string>>
 export type Body = { rows: readonly string[]; x: number; y: number; eyes: readonly [number, number]; eyeRow: number; lid: string }
@@ -72,17 +78,26 @@ export type Harness = {
   /** Its name in text. */
   name: string
 
+  /** Why it cannot be used here and how to change that; undefined when it can. Without this part it is always on. */
+  off?(options: Options): string | undefined
+
   // ---------- Start and resume ----------
   /** Finds the program; with nothing found, its bare name. */
   launch(host: HostFacts): Launch
   /** The command line, holding the read and write limits. */
   command(ask: Ask): Command
   /** The settings a run really gets, or why it cannot have them. Empty means the CLI's own default. */
-  settings(model: string, effort: string): { model: string; effort: string } | { deny: string }
+  settings(model: string, effort: string, options: Options): { model: string; effort: string } | { deny: string }
   /** Efforts the `run` tool offers for it, weakest first. */
   efforts: readonly string[]
   /** What this harness can do. Shared code asks these, never which harness it is. */
   can: {
+    /** Run with write access. False until its write limits are proven. */
+    write: boolean
+    /** Read the repository's main checkout from another worktree. */
+    readMain: boolean
+    /** Take the id of a new conversation from the caller, so its log is known from the start. */
+    nameConversation: boolean
     /** Approve commands outside its sandbox by itself, on write runs. */
     review: boolean
   }
@@ -92,7 +107,7 @@ export type Harness = {
   notes(facts: NoteFacts): string[]
   closing(facts: NoteFacts): string[]
   /** Its parts of the `run` tool's description. */
-  tool: { cli: string; read: string; write: string; commits?: string; reach?: string; effort: string; effortMore?: string; approvals?: string }
+  tool: { cli: string; read: string; write?: string; commits?: string; reach?(options: Options): string; effort: string; effortMore?: string; approvals?: string }
 
   // ---------- Its own log, which usage and resume are read from ----------
   log: {

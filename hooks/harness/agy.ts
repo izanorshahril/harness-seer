@@ -186,7 +186,7 @@ export const agy: Harness = {
     return { model, effort: named ? '' : effort }
   },
   efforts: ['low', 'medium', 'high', 'xhigh'],
-  can: { review: false },
+  can: { write: true, review: false, readMain: true, nameConversation: false },
 
   notes({ access, main }) {
     return [
@@ -200,7 +200,7 @@ export const agy: Harness = {
     cli: 'Agy CLI',
     read: 'Agy plan mode',
     write: 'Agy accept-edits mode with its sandbox on',
-    reach:
+    reach: () =>
       "Agy can read only cwd, the repository's main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds.",
     effort: 'Agy refuses the run',
   },

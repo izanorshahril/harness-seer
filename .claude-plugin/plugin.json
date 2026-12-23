@@ -1,7 +1,7 @@
 {
   "name": "harness-seer",
   "version": "0.1.0",
-  "description": "Runs Codex and Agy, read-only or with write access, and shows them with Claude subagents and background tasks in one animated pane, across sessions.",
+  "description": "Runs Codex and Agy, read-only or with write access, and Copilot read-only when turned on, and shows them with Claude subagents and background tasks in one animated pane, across sessions.",
   "author": {
     "name": "izanorshahril"
   },
@@ -27,6 +27,28 @@
         "left"
       ],
       "default": "used"
+    },
+    "copilot": {
+      "type": "string",
+      "title": "Copilot runs",
+      "description": "on: the run tool may start GitHub Copilot CLI, read-only. It is paid per use in AI credits of $0.01.",
+      "options": [
+        "off",
+        "on"
+      ],
+      "default": "off"
+    },
+    "copilotModels": {
+      "type": "string",
+      "title": "More Copilot models",
+      "description": "Model ids Copilot runs may use besides gpt-6-luna and fusion, separated by commas.",
+      "default": ""
+    },
+    "copilotCredits": {
+      "type": "string",
+      "title": "Copilot credit cap",
+      "description": "AI credits one Copilot conversation may use before it is stopped, at least 30. A soft cap: one reply can pass it.",
+      "default": "30"
     }
   }
 }

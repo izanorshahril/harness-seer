@@ -1,5 +1,5 @@
 /** The CLIs the mod runs; each has a file in hooks/harness. */
-export type HarnessId = 'codex' | 'agy'
+export type HarnessId = 'codex' | 'agy' | 'copilot'
 
 export type Kind = HarnessId | 'claude' | 'shell'
 
@@ -39,6 +39,8 @@ export type Run = {
   /** The subagent this run is, as `$.agent.list()` names it. */
   agentId?: string
   tokens?: number
+  /** AI credits of $0.01 this run cost, for a harness paid per use. */
+  credits?: number
   steps?: number
   /** The git worktree a write run was given, made for it from the caller's HEAD. Never shared. */
   worktree?: string
