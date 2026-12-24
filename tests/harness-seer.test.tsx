@@ -652,6 +652,57 @@ test('the result tool refuses an unknown id', async ($, on) => {
   expect(ran.deny).toContain('No run has id nope')
 })
 
+test('Clear ended hides an ended run from the pane, not from the result tool or a resume', async ($, on) => {
+  const host = resumeHost(on)
+  on('agent.spawn', () => ({ agentId: 'ag1', model: 'claude-haiku-5-5' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const call = { tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'vote', title: 'Name vote', cwd: 'D:/r/app' } as const
+  const { id } = JSON.parse(String((await $.tool.call(call)).result)) as { id: string }
+  await settle(() => host.notices.length === 1)
+  await $.agent.spawn({ prompt: 'p', description: 'Still busy', subagentType: 'Explore' } as never)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Name vote/ })).toBeDefined()
+  await ui.press({ key: 'clear' })
+  expect(await ui.find({ type: 'Text', text: /Name vote/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Still busy/ })).toBeDefined()
+  expect(await ui.find({ key: 'clear' })).toBeUndefined()
+  await ui.unmount()
+
+  const listed = JSON.parse(String((await $.tool.call({ tool: 'mcp__harness-seer__result' })).result)) as Run[]
+  expect(listed.map(run => run.id)).toEqual([id, 'ag1'])
+  const read = await $.tool.call({ tool: 'mcp__harness-seer__result', id })
+  expect(read.deny).toBeUndefined()
+  expect((JSON.parse(String(read.result)) as Run).state).toBe('done')
+  expect((await $.tool.call({ ...call, resume: id, cwd: undefined })).deny).toBeUndefined()
+})
+
+test('a cleared run is not shared with other sessions', () => {
+  const ended: Run = { ...running, state: 'done', endedAt: 2 }
+  const shared = share('s', '/p', 3, [{ ...ended, id: 'old', cleared: true }, { ...ended, id: 'new' }])
+  expect(shared.runs.map(run => run.id)).toEqual(['new'])
+})
+
+test('the result tool names the saved output of a run from before a restart', async ($, on) => {
+  stubEngine(on)
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:/u' : e.name === 'OS' ? 'Windows_NT' : undefined }))
+  const asked: string[] = []
+  on('fs.exists', (_, e) => {
+    const path = e.path.replace(/\\/g, '/')
+    asked.push(path)
+    return { value: path.endsWith('/codex-abc123-7.txt') }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ran = await $.tool.call({ tool: 'mcp__harness-seer__result', id: 'codex-abc123-7' })
+  expect(ran.deny).toBeUndefined()
+  expect(String(ran.result)).toContain('/.claude/harness-seer/output/')
+  expect(String(ran.result)).toContain('codex-abc123-7.txt')
+  expect((await $.tool.call({ tool: 'mcp__harness-seer__result', id: 'codex-abc123-8' })).deny).toContain('No run has id')
+  // An id is never used as a path unless it has the form of one.
+  expect((await $.tool.call({ tool: 'mcp__harness-seer__result', id: '../x/codex-abc123-7' })).deny).toContain('No run has id')
+  expect(asked.some(path => path.includes('..'))).toBe(false)
+})
+
 // a project's launch of 2026-11-08: Agy typed into a Terminal panel tab, not run through Bash.
 const AGY_IN_TAB = 'agy --mode accept-edits -i "Read AGENTS.md and follow data/brief.md exactly."'
 

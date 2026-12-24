@@ -89,6 +89,8 @@ export type Run = {
   resumes?: string
   /** When its conversation last sent a request, from its log's last timestamp (its modified time for a log over 4 MiB); its prompt cache ages from here. */
   lastRequestAt?: number
+  /** Hidden from the pane by Clear ended, and kept so the result tool and a resume still find it. Never shared. */
+  cleared?: boolean
 }
 
 /** A run as other sessions read it: never the output, nor a summary drawn from it. */

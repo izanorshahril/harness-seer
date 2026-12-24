@@ -55,6 +55,8 @@ import {
   terminalTabTitles,
   terminalTabs,
   trimRuns,
+  shownRuns,
+  isRunId,
   usageTokens,
   withoutHeredocs,
 } from './logic'
@@ -611,6 +613,13 @@ const openOnce = async ($: EngineInterface, setting: string) => {
   void $.ui.open({ id: PANE, title: TITLE })
 }
 
+/** Where a run's full output is saved, or undefined with no home folder. */
+const outputPathOf = async ($: EngineInterface, id: string): Promise<string | undefined> => {
+  const home = await homeOf($).catch(() => undefined)
+  const session = await $.session.id().catch(() => undefined)
+  return home ? `${home}/.claude/harness-seer/output/${session ?? 'local'}/${id}.txt` : undefined
+}
+
 const startRun = async ($: EngineInterface, setting: string, run: Run) => {
   await noteLogs($, run)
   await update($, runs, list => {
@@ -858,10 +867,9 @@ export const register: Register = (on, options) => {
     const cwd = await absolute($, place.cwd)
     const launch = await launchOf($, harness)
     const project = await projectOf($, place.cwd)
-    const home = await homeOf($).catch(() => undefined)
     const windows = await onWindows($)
-    const session = await $.session.id().catch(() => undefined)
-    const outputPath = home ? `${home}/.claude/harness-seer/output/${session ?? 'local'}/${id}.txt` : undefined
+    const home = await homeOf($).catch(() => undefined)
+    const outputPath = await outputPathOf($, id)
     const newConversation = harness.can.nameConversation && !conversation ? crypto.randomUUID() : undefined
     // Held until the run ends, and taken with no await after the check, so two calls at once cannot both pass.
     if (conversation) {
@@ -1039,7 +1047,12 @@ export const register: Register = (on, options) => {
       }
     }
     const found = list.find(one => one.id === id)
-    if (!found) return { deny: `No run has id ${id}.` }
+    if (!found) {
+      // The list ends with the session's process; the output files do not.
+      const saved = isRunId(id) ? await outputPathOf($, id) : undefined
+      if (!saved || !(await $.fs.exists(saved).catch(() => false))) return { deny: `No run has id ${id}.` }
+      return { result: JSON.stringify({ id, outputPath: saved, note: 'This run is no longer in the list, as after a restart of the app. Its saved output is in outputPath; it is cut short if the run was still going then.' }, null, 1) }
+    }
     // Only these runs send a notice of their own; a terminal or shell row still answers with what is known.
     if (found.state === 'running' && found.source === 'tool') return { result: stillRunning(found, now) }
     const run = await withLastRequest($, found)
@@ -1252,7 +1265,7 @@ export const register: Register = (on, options) => {
       await update($, runs, list =>
         list.map(run =>
           run.agentId === agentId
-            ? { ...run, state: 'running', endedAt: undefined, model: usage.model || run.model, tokens: (run.tokens ?? 0) + usageTokens(usage), cached: (run.cached ?? 0) + (usage.cache_read_input_tokens ?? 0), steps: (run.steps ?? 0) + 1 }
+            ? { ...run, state: 'running', endedAt: undefined, cleared: undefined, model: usage.model || run.model, tokens: (run.tokens ?? 0) + usageTokens(usage), cached: (run.cached ?? 0) + (usage.cache_read_input_tokens ?? 0), steps: (run.steps ?? 0) + 1 }
             : run,
         ),
       )
@@ -1281,14 +1294,15 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
     const Svg = e.surface !== 'terminal' && 'Svg' in ui ? ui.Svg : null
-    const list = await read($, runs)
+    const kept = await read($, runs)
+    const list = shownRuns(kept)
     const elsewhere = await read($, others)
     const all = await read($, showAll)
     const now = await $.clock.now()
     const width = Math.max(24, e.props.bodyColumns ?? 40)
     const narrow = width < 50
     const barCols = narrow ? 6 : 12
-    const usual = (kind: Kind) => expectedMs(list, kind)
+    const usual = (kind: Kind) => expectedMs(kept, kind)
 
     // Summaries that only repeat the bookkeeping are left out.
     const worthShowing = (summary: string) => summary && !/^(Background task|Terminal tab|Starting in a terminal tab)\b/.test(summary)
@@ -1485,7 +1499,7 @@ export const register: Register = (on, options) => {
                 key="clear"
                 label="Clear ended"
                 onPress={async () => {
-                  await update($, runs, rows => rows.filter(run => run.state === 'running'))
+                  await update($, runs, rows => rows.map(run => (run.state === 'running' ? run : { ...run, cleared: true })))
                   await syncShared($)
                 }}
               />

@@ -133,6 +133,8 @@ It shows the last run of up to four commands, failures first; `result` has them 
 When a `run` call ends, its notice and `result({ id })` name the full output file at `~/.claude/harness-seer/output/<session>/<run id>.txt`.
 It contains stdout and stderr in arrival order, including diagnostics that may contain private information.
 Files remain after clearing the pane.
+**Clear ended** only hides ended runs: `result` and `resume` still find them.
+After a restart of the app the list starts empty, and `result({ id })` names the saved file instead.
 Large transcripts use PowerShell 7 on Windows or `sh` and `cat` elsewhere to append blocks beyond the first.
 If saving fails, the notice and `outputError` say so.
 

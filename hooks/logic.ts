@@ -264,6 +264,12 @@ export const usageTokens = (usage: {
   (usage.cache_read_input_tokens ?? 0) +
   (usage.cache_creation_input_tokens ?? 0)
 
+/** The runs the pane shows: all but the ended ones Clear ended hid. */
+export const shownRuns = <R extends Pick<Run, 'state' | 'cleared'>>(list: readonly R[]): R[] => list.filter(run => run.state === 'running' || !run.cleared)
+
+/** Whether a caller's text has the form of a `run` tool id, so it may name an output file. */
+export const isRunId = (id: string): boolean => /^[a-z]+-[a-z0-9]+-\d+$/.test(id)
+
 /** Keeps every running run and the newest ended ones, `max` in all unless more are running. */
 export const trimRuns = <R extends Pick<Run, 'state'>>(list: readonly R[], max: number): R[] => {
   let room = Math.max(0, max - list.filter(run => run.state === 'running').length)
@@ -298,7 +304,7 @@ export const share = (session: string, project: string, updatedAt: number, list:
   // Output never leaves the session, nor a summary drawn from it: only a subagent's type and the
   // engine's background-task and terminal-tab notices are shared. Deciding by source also covers runs saved earlier.
   // Each field is named, so a field added later is not shared until it is listed here.
-  runs: trimRuns(list, MAX_SHARED_RUNS).map(
+  runs: trimRuns(shownRuns(list), MAX_SHARED_RUNS).map(
     (run): SharedRun => ({
       id: run.id,
       kind: run.kind,
