@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
+import type { Kind, Receipt, Run, RunGroup, RunState, SharedRun, SharedSession, Task } from '../types'
 import { BG, EMPTY, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg, kindHue } from './art'
 import { HARNESSES, harnessFor, isHarnessId, refreshPlan } from './harness'
 import { MAX_LOG, homeOf, onWindows, whereIs } from './harness/shared'
@@ -37,10 +37,12 @@ import {
   progressOf,
   redact,
   resumeRefusal,
+  runLogSteps,
   runLogUsage,
   runMark,
   scriptsOf,
   share,
+  stillRunning,
   summarize,
   tabIdOf,
   tail,
@@ -56,6 +58,8 @@ import {
   usageTokens,
   withoutHeredocs,
 } from './logic'
+import { answerText, closeGroups, endMember, groupNotice, isReady, joinGroup, reloadGroups } from './notice'
+import { receiptOf, receiptText } from './receipt'
 
 const PANE = 'harness-seer'
 const TITLE = 'Runs'
@@ -121,6 +125,7 @@ const transcript = ($: EngineInterface, path: string | undefined, windows: boole
 
 const runs = atom({ plugin: 'harness-seer', key: 'runs' } as const, [])
 const others = atom({ plugin: 'harness-seer', key: 'others' } as const, [])
+const groups = atom({ plugin: 'harness-seer', key: 'groups' } as const, [])
 const showAll = atom({ plugin: 'harness-seer', key: 'showAll' } as const, false)
 const autoOpened = atom({ plugin: 'harness-seer', key: 'autoOpened' } as const, false)
 // Usage columns, in cells: the label fits a five-letter name and `used`, a window fits `5h 100%`, each with a cell to spare.
@@ -436,6 +441,64 @@ const syncUsageOnce = async ($: EngineInterface) => {
   }
 }
 
+/** The checks a run made, from its own log; undefined for a harness whose log gives no commands. */
+const receiptFor = async ($: EngineInterface, harness: Harness, id: string): Promise<Receipt | undefined> => {
+  if (!harness.log.steps) return undefined
+  const unknown = (why: string): Receipt => ({ checks: [], count: 0, changedAfter: 'no', unknown: why })
+  try {
+    const name = (await read($, runs)).find(run => run.id === id)?.logId
+    const home = await homeOf($)
+    if (!name || !home) return unknown('its log was not found')
+    const path = harness.log.path(home, name)
+    const cut = path.lastIndexOf('/')
+    const entry = (await $.fs.list(path.slice(0, cut))).find(one => one.name === path.slice(cut + 1))
+    if (entry && entry.size >= MAX_LOG) return unknown('its log is over 4 MB')
+    const steps = runLogSteps(harness.id, await $.fs.read(path), id)
+    return steps ? receiptOf(steps) : unknown('its log could not be read')
+  } catch {
+    return unknown('its log could not be read')
+  }
+}
+
+/** Sends a notice. One that does not get in is said on screen, never dropped without a word. */
+const notify = async ($: EngineInterface, text: string, name: string) => {
+  try {
+    const sent = await $.prompt.submit({ text })
+    if (sent.drop === undefined) return
+  } catch {
+    // Said below.
+  }
+  $.ui.toast(`${name} ended, but its notice was not delivered: see /runs`)
+}
+
+/** Groups are kept with the conversation, so one still ends when the session is closed and resumed. */
+const editGroups = ($: EngineInterface, edit: (list: readonly RunGroup[]) => RunGroup[]) => update($, groups, list => edit(list), { lasts: 'transcript' })
+
+/** Sends the one notice of each group whose members have all ended. Taking it off the list is what claims it. */
+const wakeGroups = async ($: EngineInterface) => {
+  if (!(await read($, groups)).some(isReady)) return
+  let ready: RunGroup[] = []
+  await editGroups($, list => {
+    ready = list.filter(isReady)
+    return list.filter(one => !isReady(one))
+  })
+  for (const group of ready) await notify($, groupNotice(group), `Group ${group.name}`)
+}
+
+/** Hands a run's notice to its group, or sends it when no group waits for it. */
+const report = async ($: EngineInterface, id: string, state: RunState, text: string, title: string) => {
+  const waiting = (await read($, groups).catch((): RunGroup[] => [])).some(group => group.members.some(one => one.id === id && !one.state))
+  if (!waiting) return notify($, `[harness-seer] ${text}`, title)
+  try {
+    await editGroups($, list => endMember(list, id, state, text))
+  } catch {
+    // The engine keeps only so much text with a conversation. The report goes out alone and the group keeps a line.
+    await notify($, `[harness-seer] ${text}`, title)
+    await editGroups($, list => endMember(list, id, state, `Run ${id} ended: ${state}. It was too long to report here, so it was reported alone.`)).catch(() => undefined)
+  }
+  await wakeGroups($)
+}
+
 const sharedDir = async ($: EngineInterface) => {
   const home = await homeOf($)
   return home ? `${home}/.claude/harness-seer/sessions` : undefined
@@ -613,7 +676,7 @@ const runTool = (among: readonly Harness[], options: Options) => {
   const sentences = (pick: (part: Harness['tool']) => string | undefined) => each(pick).map(text => ` ${text}`).join('')
   return {
     description:
-      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (the end notice and the cache field of the result tool say so); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach?.(options))} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends a short notice arrives, then read the output with the result tool. Do not pass secrets in the prompt.`,
+      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Fix in a new run at medium effort, with the full findings in the brief (path:line, the reason, the expected behaviour), not by resuming the reviewer: every resumed call re-sends the whole review. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (its notice says how long); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach?.(options))} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends, a notice brings its answer (cut past 2,000 characters, with the output file's path) and the checks its log shows, so do not poll. Do not pass secrets in the prompt.`,
     efforts: [...new Set(among.flatMap(one => one.efforts))],
     effort: `${each(part => part.effort).join(', and ')}.${sentences(part => part.effortMore)}`,
     approvals: `${sentences(part => part.approvals).trim()} Inherited on write resumes. Otherwise escalation is refused.`,
@@ -634,6 +697,12 @@ export const register: Register = (on, options) => {
     // A reload loses the children of the previous copy; background tasks, subagents and terminal tabs outlive it.
     const now = await $.clock.now()
     await update($, runs, list => markReloaded(list, id => stops.has(id), now))
+    if ((await read($, groups)).length > 0) {
+      const rows = await read($, runs)
+      await editGroups($, list => reloadGroups(list, rows, id => stops.has(id)))
+    }
+    // Not awaited: a notice waits for the session, which waits for this hook.
+    void wakeGroups($).catch(() => undefined)
     await $.command.register({ name: 'runs', description: `Show ${among.map(one => one.name).join(', ')}, subagent and background runs in a pane` })
     const tool = runTool(among, settings)
     await $.tool.register({
@@ -678,6 +747,10 @@ export const register: Register = (on, options) => {
             type: 'boolean',
             description: 'Write access only. true (default): run in a new git worktree. false: edit cwd in place.',
           },
+          group: {
+            type: 'string',
+            description: 'A name shared by runs you start in one turn: they wake you once, when the last has ended, failures first.',
+          },
           resume: {
             type: 'string',
             description:
@@ -690,7 +763,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'result',
       isDeferred: false,
-      description: 'Read a tracked run by id. For run tool calls, output holds up to the first 5 KiB of the answer. If outputTruncated, read outputPath for full output. Without an id, lists recent runs.',
+      description: 'Read an ended run by id: output holds up to the first 5 KiB of the answer (if outputTruncated, read outputPath) and receipt every check in its log. Without an id, lists recent runs.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
     })
     $.clock.every(1000, () => {
@@ -730,6 +803,7 @@ export const register: Register = (on, options) => {
       cwd?: string
       worktree?: unknown
       resume?: unknown
+      group?: unknown
     }
     const harness = among.find(one => one.id === input.harness)
     if (!harness) {
@@ -741,6 +815,8 @@ export const register: Register = (on, options) => {
     if (asked !== undefined && asked !== 'read' && asked !== 'write') return { deny: 'access must be "read" or "write".' }
     if (input.task !== undefined && asTask(input.task) === undefined) return { deny: 'task must be "review", "explore" or "code".' }
     if (input.worktree !== undefined && typeof input.worktree !== 'boolean') return { deny: 'worktree must be true or false.' }
+    const groupName = typeof input.group === 'string' ? input.group.replace(/\s+/g, ' ').trim() : ''
+    if (input.group !== undefined && (!groupName || groupName.length > 60)) return { deny: 'group must be a name of 1 to 60 characters.' }
     const kind = harness.id
     const prompt = input.prompt ?? ''
     if (!prompt.trim()) return { deny: 'prompt is empty.' }
@@ -831,6 +907,17 @@ export const register: Register = (on, options) => {
       await patchRun($, id, { state: 'failed', endedAt: await $.clock.now(), exitCode: null, summary })
       return { deny: summary }
     }
+    // Joined once the process is started, so a refused call never holds a group up. If joining fails, it reports alone.
+    if (groupName) {
+      let groupId: string | undefined
+      const fresh = `group-${now.toString(36)}-${seq}`
+      await editGroups($, list => {
+        const joined = joinGroup(list, groupName, id, e.agentId ?? 'main', fresh)
+        groupId = joined.find(one => one.name === groupName)?.id
+        return joined
+      }).catch(() => undefined)
+      if (groupId) await patchRun($, id, { group: groupId }).catch(() => undefined)
+    }
     let cancelled = false
     stops.set(id, () => {
       cancelled = true
@@ -842,6 +929,7 @@ export const register: Register = (on, options) => {
       const file = transcript($, outputPath, windows)
       let outputError = ''
       let answer = ''
+      let answerLength = 0
       let diagnostics = ''
       let recent = ''
       let code: number | null = null
@@ -858,7 +946,10 @@ export const register: Register = (on, options) => {
             }
             const { stream, text } = step.value
             await file.add(text)
-            if (stream === 'stdout') answer += text.slice(0, Math.max(0, ANSWER_BYTES + 1 - answer.length))
+            if (stream === 'stdout') {
+              answer += text.slice(0, Math.max(0, ANSWER_BYTES + 1 - answer.length))
+              answerLength += text.length
+            }
             else diagnostics += text.slice(0, Math.max(0, ANSWER_BYTES + 1 - diagnostics.length))
             recent = tail(recent + text, MAX_OUTPUT)
             // A missed live update only delays the pane; the final record carries the output.
@@ -890,24 +981,33 @@ export const register: Register = (on, options) => {
       }
       try {
         $.ui.toast(`${kind} ${state}: ${redact(title)}`)
-        if (!cancelled) {
-          const where = place.worktree
-            ? ` It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there.`
-            : ''
-          // The caller hears what a paid run cost.
-          if (harness.off) await syncUsage($)
-          const ended = (await read($, runs)).find(one => one.id === id)
+      } catch {
+        // Only the toast is lost.
+      }
+      try {
+        // Its log is claimed by now, or on a second pass if one was under way as it ended.
+        for (let pass = 0; pass < 2 && (pass === 0 || (await read($, runs)).find(one => one.id === id)?.logId === undefined); pass += 1) await syncUsage($)
+        const receipt = await receiptFor($, harness, id)
+        if (receipt) await patchRun($, id, { receipt })
+        const ended = (await read($, runs)).find(one => one.id === id)
+        // A run its owner cancelled wakes nobody, unless a group waits for it.
+        if (!cancelled || groupName) {
           const cache = ended ? cacheStateOf(await withLastRequest($, ended), await $.clock.now()) : undefined
-          const window = cache ? ` within about ${cache.windowMinutes} min, while its prompt cache is likely warm` : ''
-          const fix = ` To fix something, start a new run with the findings${place.worktree ? ', with that path as cwd and worktree: false' : ''}.`
-          // Only a finished run has an answer to ask about; a failed one may have sent no request at all.
-          const again = state === 'done' ? ` To ask about its answer, call ${RUN_TOOL} with resume: "${id}"${window}; after that, a new run costs less.${fix}` : fix
-          const cost = ended?.credits ? ` It used ${ended.credits.toFixed(2)} AI credits.` : ''
-          const saved = outputError || `Full output: ${outputPath}`
-          await $.prompt.submit({ text: `[harness-seer] Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code}.${cost}${where} Read it with ${RESULT_TOOL}. ${saved}\n${again}` })
+          const saved = outputError || (outputPath ? `Full output: ${outputPath}` : '')
+          const lines = [
+            `Run ${id} (${kind}, ${redact(title)}) ended: ${state}, exit ${code ?? 'unknown'}${ended ? `, ${elapsed(ended, now)}` : ''}.${ended?.credits ? ` It used ${ended.credits.toFixed(2)} AI credits.` : ''}`,
+            place.worktree ? `It worked in the worktree ${place.worktree} (branch ${place.branch}); its changes may be uncommitted there.` : '',
+            receipt ? receiptText(receipt) : '',
+            saved,
+            answerText(id, answer, answerLength, outputPath && !outputError ? 'The rest is in the full output file.' : 'The rest was not saved; result gives up to 5 KiB.', redact(failure || summarize(recent))),
+            // Only a finished run has an answer to ask about; a failed one may have sent no request at all.
+            state === 'done' ? `Follow up with resume: "${id}"${cache ? ` within about ${cache.windowMinutes} min, while its prompt cache is likely warm` : ''}.` : '',
+          ]
+          await report($, id, state, lines.filter(Boolean).join('\n'), redact(title))
         }
       } catch {
-        // The row shows the end; only the notice is lost.
+        // Building the notice failed: a bare one still tells the caller, and still ends its group.
+        if (!cancelled || groupName) await report($, id, state, `Run ${id} (${kind}) ended: ${state}. Read it with ${RESULT_TOOL}.`, kind).catch(() => undefined)
       }
     })()
 
@@ -920,7 +1020,7 @@ export const register: Register = (on, options) => {
         ...(earlier ? { resumes: earlier.id } : {}),
         ...where,
         ...(cache ? { cache: { likelyWarm: cache.likelyWarm, idleMinutes: cache.idleMinutes, windowMinutes: cache.windowMinutes } } : {}),
-        note: `Started. Read it later with ${RESULT_TOOL}.${cacheNote}`,
+        note: `Started. ${groupName ? `Group "${groupName}" reports in one notice when all its runs have ended.` : 'A notice brings its answer.'}${cacheNote}`,
       }),
     }
   }).catch(() => ({ deny: 'harness-seer: the run tool failed to start.' }))
@@ -940,6 +1040,8 @@ export const register: Register = (on, options) => {
     }
     const found = list.find(one => one.id === id)
     if (!found) return { deny: `No run has id ${id}.` }
+    // Only these runs send a notice of their own; a terminal or shell row still answers with what is known.
+    if (found.state === 'running' && found.source === 'tool') return { result: stillRunning(found, now) }
     const run = await withLastRequest($, found)
     const cache = run.source === 'tool' ? cacheStateOf(run, now) : undefined
     return { result: JSON.stringify({ ...run, elapsed: elapsed(run, now), ...(cache ? { cache } : {}) }, null, 1) }
@@ -1160,6 +1262,12 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const agentId = e.agentId
+    // The turn is over, so the groups it was starting have all their members.
+    const turn = agentId ?? 'main'
+    if ((await read($, groups)).some(group => group.openIn === turn)) {
+      await editGroups($, list => closeGroups(list, turn))
+      void wakeGroups($).catch(() => undefined)
+    }
     if (agentId) {
       const at = await $.clock.now()
       await update($, runs, list =>

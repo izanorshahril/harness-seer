@@ -3,7 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { CANNOT_START, LOG_WINDOW_MS, MAX_LOG, UUID, exeOf, homeOf, jsonLines, windowName } from './shared'
-import type { Harness, HostFacts, Launch, Limit, LogUsage } from './types'
+import type { Harness, HostFacts, Launch, Limit, LogUsage, Step } from './types'
 
 // ---------- Start ----------
 
@@ -143,6 +143,38 @@ export const codexLogUsage = (text: string): LogUsage | undefined => {
   return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached, model, effort }
 }
 
+// ---------- What a run did ----------
+
+/** The commands and edits of a session log: `item_completed` events, which carry each command's own exit code. */
+export const codexSteps = (rows: readonly string[]): Step[] | undefined => {
+  const steps: Step[] = []
+  let items = false
+  let calls = false
+  for (const line of rows) {
+    try {
+      const { timestamp, payload } = JSON.parse(line) as {
+        timestamp?: unknown
+        payload?: { type?: unknown; started_at_ms?: unknown; completed_at_ms?: unknown; item?: { type?: unknown; status?: unknown; command?: unknown; exit_code?: unknown } }
+      }
+      if (payload?.type === 'custom_tool_call' || payload?.type === 'function_call') calls = true
+      if (payload?.type !== 'item_completed' || !payload.item) continue
+      items = true
+      const { type, status, command, exit_code: exit } = payload.item
+      const logged = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN
+      const time = (value: unknown) => (typeof value === 'number' ? value : Number.isFinite(logged) ? logged : undefined)
+      if (type === 'CommandExecution') {
+        // The program and its flags come first; the last word is the command line.
+        const text = Array.isArray(command) ? command.at(-1) : command
+        if (typeof text === 'string') steps.push({ kind: 'command', command: text, exit: typeof exit === 'number' ? exit : null, at: time(payload.started_at_ms) })
+      } else if (type === 'FileChange' && status === 'completed') steps.push({ kind: 'edit', at: time(payload.completed_at_ms) })
+    } catch {
+      // A line cut off while Codex writes it.
+    }
+  }
+  // A version that logs its calls in another way: saying "no checks" would be wrong.
+  return calls && !items ? undefined : steps
+}
+
 const CONVERSATION = new RegExp(`-(${UUID.source})\\.jsonl$`, 'i')
 
 export const codex: Harness = {
@@ -226,6 +258,7 @@ export const codex: Harness = {
         effort: before?.effort ?? total.effort,
       }
     },
+    steps: codexSteps,
     conversation: name => CONVERSATION.exec(name)?.[1],
   },
 

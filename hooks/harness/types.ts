@@ -53,6 +53,12 @@ export type PlanUse = { windows?: { items: { name: string; part: Limit }[]; seen
 /** What a harness's own log says a run used: tokens in all, the cached share, and the model it ran. */
 export type LogUsage = { startedAt?: number; lastAt?: number; tokens: number; cached: number; model?: string; effort?: string; /** AI credits of $0.01, for a harness paid per use. */ credits?: number }
 
+/**
+ * A command the run gave, with its exit code (null when the log has none), or an edit made with its own file tool.
+ * `at` is when a command began or an edit was done.
+ */
+export type Step = { kind: 'command'; command: string; exit: number | null; at?: number } | { kind: 'edit'; at?: number }
+
 export type Palette = Readonly<Record<string, string>>
 export type Body = { rows: readonly string[]; x: number; y: number; eyes: readonly [number, number]; eyeRow: number; lid: string }
 
@@ -119,6 +125,8 @@ export type Harness = {
     message(row: unknown): string | undefined
     /** The use of the rows from `from` on, when `rows` holds everything up to the run's end. */
     share(rows: readonly string[], from: number): LogUsage | undefined
+    /** The commands and edits in these rows, or undefined when they are in a form it does not know. Without this part a run has no receipt. */
+    steps?(rows: readonly string[]): Step[] | undefined
     /** The id the CLI resumes a conversation by. */
     conversation(name: string): string | undefined
   }

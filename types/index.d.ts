@@ -8,6 +8,37 @@ export type RunState = 'running' | 'done' | 'failed' | 'cancelled' | 'lost'
 /** What a run is for. It picks the prop its character wears or holds; none is drawn without one. */
 export type Task = 'review' | 'explore' | 'code'
 
+/** A check a run made, as its own log has it. */
+export type Check = {
+  kind: 'test' | 'build' | 'lint' | 'types' | 'check'
+  command: string
+  /** Null when the log gives none. */
+  exit: number | null
+  /** The exit code is that of a longer command line, so it may not be this check's own. */
+  partOfLine?: true
+}
+
+/** The checks a run made, in order, from its log and never from its words. */
+export type Receipt = {
+  checks: Check[]
+  /** All of them; `checks` holds the latest. */
+  count: number
+  /** Whether files changed after the last check (after the start, when there was none). `maybe`: only a command that could have. */
+  changedAfter: 'yes' | 'maybe' | 'no'
+  /** Why there is nothing to say, when its log could not be read. */
+  unknown?: string
+}
+
+/** Runs that report in one notice, kept until it is sent. */
+export type RunGroup = {
+  id: string
+  name: string
+  /** The turn still adding members: `main` or a subagent's id. */
+  openIn?: string
+  /** A member that ended has its state and what the notice says of it. */
+  members: { id: string; state?: RunState; notice?: string }[]
+}
+
 export type Run = {
   id: string
   kind: Kind
@@ -24,6 +55,9 @@ export type Run = {
   outputPath?: string
   outputTruncated?: boolean
   outputError?: string
+  receipt?: Receipt
+  /** The group it reports with. Never shared. */
+  group?: string
   /** The Bash or PowerShell background task that carries this run. */
   taskId?: string
   /** The Terminal panel tab (`run_in_terminal`) this run types into. */
@@ -72,6 +106,7 @@ declare module 'claude-code' {
     'harness-seer': {
       runs: Run[]
       others: SharedSession[]
+      groups: RunGroup[]
       showAll: boolean
       autoOpened: boolean
     }

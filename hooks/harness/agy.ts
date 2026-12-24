@@ -3,7 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { CANNOT_START, UUID, exeOf, jsonLines, windowName } from './shared'
-import type { Harness, HostFacts, Launch, Limit, LogUsage } from './types'
+import type { Harness, HostFacts, Launch, Limit, LogUsage, Step } from './types'
 
 // ---------- Start ----------
 
@@ -158,6 +158,71 @@ export const agyLogUsage = (text: string): LogUsage | undefined => {
   return startedAt === undefined ? undefined : { startedAt, lastAt, tokens, cached }
 }
 
+// ---------- What a run did ----------
+
+const EDITS = /^(?:edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/
+// Agy's own notes and scratch files, which are not the project's.
+const OWN_FILES = /[\\/]antigravity-cli[\\/]brain[\\/]/
+// The exit code stands above the command's output, where nothing the command printed can pass for it.
+const exitIn = (text: string): number | null => {
+  const head = text.split(/^(?:Command output|Output):/m)[0] ?? ''
+  const hit = /^(?:The c|C)ommand exited with code (-?\d+)/m.exec(head)
+  return hit ? Number(hit[1]) : null
+}
+// Agy writes each argument as JSON of its own (`"\"cargo test\""`).
+const argument = (value: unknown): string => {
+  if (typeof value !== 'string') return ''
+  try {
+    const inner: unknown = JSON.parse(value)
+    return typeof inner === 'string' ? inner : value
+  } catch {
+    return value.replace(/^"/, '')
+  }
+}
+
+type AgyRow = { step_index?: unknown; type?: unknown; status?: unknown; content?: unknown; exit_code?: unknown; tool_calls?: { name?: unknown; args?: Record<string, unknown> }[] }
+
+/**
+ * The commands and edits of a transcript. The result of a step's n-th tool call is the step n places after it. A
+ * command moved to the background ends in a later system message that names its task.
+ */
+export const agySteps = (rows: readonly string[]): Step[] => {
+  const parsed: AgyRow[] = []
+  for (const line of rows) {
+    try {
+      parsed.push(JSON.parse(line) as AgyRow)
+    } catch {
+      // A step cut off while Agy writes it.
+    }
+  }
+  const byIndex = new Map(parsed.map(row => [row.step_index, row]))
+  const finished = new Map<string, number | null>()
+  for (const { type, content } of parsed) {
+    if (type !== 'SYSTEM_MESSAGE' || typeof content !== 'string') continue
+    const hit = /content=Task id "([^"]+)" finished with result:\n([\s\S]*)/.exec(content)
+    if (hit?.[1]) finished.set(hit[1], exitIn(hit[2] ?? ''))
+  }
+  const steps: Step[] = []
+  for (const row of parsed) {
+    if (typeof row.step_index !== 'number' || !Array.isArray(row.tool_calls)) continue
+    for (const [n, call] of row.tool_calls.entries()) {
+      const result = byIndex.get(row.step_index + 1 + n)
+      // A refused call did nothing.
+      if (result?.status === 'ERROR') continue
+      const text = typeof result?.content === 'string' ? result.content : ''
+      if (call.name === 'run_command') {
+        const task = /running as a background task with task id: (\S+)/.exec(text)?.[1]
+        const exit = typeof result?.exit_code === 'number' ? result.exit_code : task ? (finished.get(task) ?? null) : exitIn(text)
+        steps.push({ kind: 'command', command: argument(call.args?.CommandLine), exit })
+      } else if (EDITS.test(String(call.name))) {
+        const path = argument(call.args?.Path ?? call.args?.TargetFile ?? call.args?.AbsolutePath)
+        if (result && !OWN_FILES.test(path)) steps.push({ kind: 'edit' })
+      }
+    }
+  }
+  return steps
+}
+
 const CONVERSATION = new RegExp(`^(${UUID.source})$`, 'i')
 
 export const agy: Harness = {
@@ -216,6 +281,7 @@ export const agy: Harness = {
       return type === 'USER_INPUT' && typeof content === 'string' ? content.replace(/^(?:<USER_REQUEST>\s*)?(?:\/plan\s+)?/, '') : undefined
     },
     share: (rows, from) => agyLogUsage(rows.slice(from).join('\n')),
+    steps: agySteps,
     conversation: name => CONVERSATION.exec(name)?.[1],
   },
 

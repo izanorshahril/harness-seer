@@ -3,7 +3,7 @@
 import type { HarnessId, Kind, Run, RunState, SharedRun, SharedSession, Task } from '../types'
 import { HARNESSES, harnessById, harnessFor } from './harness'
 import { jsonLines } from './harness/shared'
-import type { Harness, LogUsage } from './harness/types'
+import type { Harness, LogUsage, Step } from './harness/types'
 
 export { codexLimits, codexLogUsage } from './harness/codex'
 export { agyGroupName, agyLimits, agyLogUsage } from './harness/agy'
@@ -67,14 +67,14 @@ const SEPARATOR = /[;|&(\n{]/g
 // Double quotes take backslash escapes; both kinds may span lines.
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 // Same length as the command, separators inside quotes made inert, so positions map back to the original.
-const maskQuoted = (command: string) => command.replace(QUOTED, text => text.replace(SEPARATOR, '\u0001'))
+export const maskQuoted = (command: string) => command.replace(QUOTED, text => text.replace(SEPARATOR, '\u0001'))
 
 export const harnessOf = (command: string, among: readonly Harness[] = HARNESSES): HarnessId | undefined =>
   // A separator inside quotes is text (`echo "hi; codex exec"`), so it cannot start a command.
   // This also hides `pwsh -c "cd x; codex exec"`, where only the first statement is checked.
   namedIn(SHELL_CALL(among).exec(maskQuoted(command)))
 
-const wordsOf = (part: string): string[] => [...part.matchAll(WORD)].map(hit => hit[1] ?? hit[2] ?? hit[3] ?? '')
+export const wordsOf = (part: string): string[] => [...part.matchAll(WORD)].map(hit => hit[1] ?? hit[2] ?? hit[3] ?? '')
 
 /** The script a runner runs: its first word that is not a flag or a subcommand, when that word is a script. */
 const scriptOfRunner = (args: readonly string[]): string | undefined => {
@@ -563,18 +563,35 @@ const markIn = (harness: Harness, line: string): string | undefined => {
 }
 
 /**
- * What one run used, from a log that may hold several runs of one conversation: the part from its own brief to
- * the next run's. Undefined when the log does not hold that run's brief, so it is not that run's log.
+ * One run's part of a log that may hold several runs of one conversation: from its own brief, at `from`, to the
+ * next run's, where `rows` end. Undefined when the log does not hold that run's brief, so it is not that run's log.
  */
-export const runLogUsage = (kind: HarnessId, text: string, id: string): LogUsage | undefined => {
-  const harness = harnessById(kind)
+const partOf = (harness: Harness, text: string, id: string): { rows: string[]; from: number } | undefined => {
   const all = jsonLines(text)
   const marks = all.map(line => markIn(harness, line))
   const from = marks.indexOf(id)
   if (from < 0) return undefined
   const next = marks.findIndex((mark, at) => at > from && mark !== undefined && mark !== id)
-  return harness.log.share(next < 0 ? all : all.slice(0, next), from)
+  return { rows: next < 0 ? all : all.slice(0, next), from }
 }
+
+/** What one run used, or undefined when the log is not that run's. */
+export const runLogUsage = (kind: HarnessId, text: string, id: string): LogUsage | undefined => {
+  const harness = harnessById(kind)
+  const part = partOf(harness, text, id)
+  return part && harness.log.share(part.rows, part.from)
+}
+
+/** What one run did, or undefined when the log is not that run's or cannot tell. */
+export const runLogSteps = (kind: HarnessId, text: string, id: string): Step[] | undefined => {
+  const harness = harnessById(kind)
+  const part = partOf(harness, text, id)
+  return part && harness.log.steps?.(part.rows.slice(part.from))
+}
+
+/** `result` on a run of the `run` tool still going: one line. */
+export const stillRunning = (run: Pick<Run, 'id' | 'startedAt' | 'group'>, now: number): string =>
+  `Run ${run.id} is still running (${elapsed(run, now)}). A notice comes when ${run.group ? 'its whole group has ended' : 'it ends'}; no need to ask again.`
 
 /** The id a CLI resumes a conversation by, from the name of a run's log. */
 export const conversationOf = (kind: HarnessId, logId: string | undefined): string | undefined => (logId ? harnessById(kind).log.conversation(logId) : undefined)

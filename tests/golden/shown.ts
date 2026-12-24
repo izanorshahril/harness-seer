@@ -64,7 +64,8 @@ export const PANES: Record<string, unknown> = {
   ]
 }
 
+// Captured again on 2026-12-24: the tool text now says that a notice brings the answer and that runs can share a group.
 export const TOOLS: string[] = [
-  "run cedc5744:2021 8b91069a:1979",
-  "result 5c537bf6:182 400648ad:55"
+  "run 6431fcb4:2049 683c3065:2127",
+  "result f7c596:181 400648ad:55"
 ]

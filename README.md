@@ -11,8 +11,8 @@ The code and icons are written here; none is copied from savvy-progress, and the
 | --- | --- |
 | `/runs` pane | A header line (running count, tokens, longest run, scope and clear buttons) and a line each of Codex and Agy usage, as percent used (or left, by the `usageShows` setting), coloured by what is left as cache-seer colours it. Then two lines a run beside its pixel character: the title with a state mark and elapsed time, then an estimated progress bar, kind, model, effort and tokens, with Cancel, or Mark ended for a run whose end never arrived (it only closes the row). Each kind has one body (a CRT for Codex, a hovering orb for Agy, a little plane for Copilot, cache-seer's critter for subagents, a crate for tasks) always in its harness's one colour, wearing one of 24 hats (8 styles in 3 colourways), so neighbours differ. A run's task adds a prop: a review run wears glasses or holds a magnifier, an explore run holds binoculars or a compass, and a code run holds a pickaxe, a hammer or a gamepad. |
 | Band above the prompt | Appears only while something runs, with a live icon and count per kind and a button to the pane. |
-| `mcp__harness-seer__run` | Starts Codex or Agy, or Copilot when it is on, in the background. It ends with a notice to the session. `access: "read"` (default) is for reviews: Codex read-only sandbox, Agy plan mode, run in `cwd`. `access: "write"` is for implementation: Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on. A write run gets its own git worktree, made from `HEAD` of `cwd`'s repository under `~/.claude/harness-seer/worktrees/` on branch `harness/<run id>`; the start result and the end notice name both. `worktree: false` edits `cwd` in place instead. A `cwd` outside any repository runs in place. `resume: "<run id>"` continues an ended run's conversation instead of starting one (see Follow-ups). `task` (`review`, `explore` or `code`) picks the run's prop: the default is `review` for read and `code` for write. |
-| `mcp__harness-seer__result` | Reads a run's state. For Codex and Agy runs started by `run`, gives the answer up to 5 KiB and the path to the full output. |
+| `mcp__harness-seer__run` | Starts Codex or Agy, or Copilot when it is on, in the background. It ends with a notice that brings the answer and the checks it made (see Notices). `group` makes several runs report together. `access: "read"` (default) is for reviews: Codex read-only sandbox, Agy plan mode, run in `cwd`. `access: "write"` is for implementation: Codex workspace-write sandbox, Agy accept-edits mode with its sandbox on. A write run gets its own git worktree, made from `HEAD` of `cwd`'s repository under `~/.claude/harness-seer/worktrees/` on branch `harness/<run id>`; the start result and the end notice name both. `worktree: false` edits `cwd` in place instead. A `cwd` outside any repository runs in place. `resume: "<run id>"` continues an ended run's conversation instead of starting one (see Follow-ups). `task` (`review`, `explore` or `code`) picks the run's prop: the default is `review` for read and `code` for write. |
+| `mcp__harness-seer__result` | Reads a run's state. For an ended run started by `run`, gives the answer up to 5 KiB, the path to the full output and every check in its log. One still going answers in one line. |
 
 ## Status
 
@@ -96,6 +96,38 @@ Every run also sets `COPILOT_ALLOW_ALL` and `COPILOT_ASSISTED_APPROVAL` to `fals
 
 Not tested: a live Fusion run, any model but `gpt-6-luna`, a run that reaches the cap, and macOS or Linux.
 
+## Notices
+
+When a `run` call ends, its notice wakes the session with what it needs to go on, so `result` is seldom called.
+
+- **Answer.** An answer of up to 2,000 characters is in the notice whole. A longer one gives its first 2,000, says it is cut and its full length, and the full output file is named. With no answer the notice says so and shows the last output, redacted.
+- **The worker's words.** The answer stands in a `<worker-answer>` block marked as data, not instructions, and its text cannot close that block. It is not redacted, as in `result`: it goes only to the session that asked, and its paths are often the point.
+- **Not delivered.** If the session refuses a notice, a toast says so.
+- **Reading early.** `result` on a run still going answers in one line: still running, how long, and that a notice will come. Shell, terminal and subagent rows answer as before, since they send no notice of this mod's.
+- **Cancelled.** A run you cancel in the pane sends no notice, unless it is in a group.
+
+### Groups
+
+Runs started with the same `group` name wake the session once, when the last one ends, failures first and each with its own answer.
+
+- The group is complete when the turn that starts its runs ends. Nobody has to give a count or mark the last run, which would hold the group open for good if that call were refused.
+- A run added in a later turn joins the group if it is still waiting, and holds the notice until it ends too. Once the notice is sent, the same name starts a new group.
+- A member that fails, is cancelled, or is lost in a reload or restart ends like any other, and the notice says which.
+- A group is kept with the conversation, so one cut off by closing the session reports when it is resumed.
+- A group is removed as its notice is sent, so it cannot send two.
+- The engine keeps up to 100,000 characters for this. A report past that is sent alone, and the group's notice says so.
+
+### Checks
+
+The notice of a Codex or Agy run lists the tests, builds, linters and type checks it really made, read from its own log and never from its answer.
+It shows the last run of up to four commands, failures first; `result` has them all in `receipt`, up to the latest 60.
+
+- `exit unknown` means the log gives no exit code. `Checks: unknown` means the log was not found, is over 4 MB or is in a form this mod does not know; it does not mean there were none.
+- `exit 0 of a longer command line` means the code covers more than the check, as in `cargo test | Select-Object -Last 8` or `cargo test; git status`, which can hide a failure.
+- It also says whether files changed after the last check began. Edits by the CLI's own edit tool are certain; a command that could write files is only "may have".
+- Checks are recognised by the command, so an unusual one can be missed. A script counts when its name or folder says test, check, lint or verify. A Codex command still running when the run ends is not in its log.
+- File names and secrets in the listed commands are redacted in the notice, not in `result`.
+
 ## Run output
 
 When a `run` call ends, its notice and `result({ id })` name the full output file at `~/.claude/harness-seer/output/<session>/<run id>.txt`.
@@ -128,7 +160,7 @@ It is a new run with its own id and row; its record names the earlier one as `re
 - It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
 - Tokens show only the follow-up's own use, not the whole conversation's.
 - Resume within the prompt cache's likely warm window. Past it, the whole conversation is sent again uncached, and a new run with what it needs in the brief costs less. The window counts from the conversation's last request, the last time its log records (`lastRequestAt` on the run), or the run's end if later; a log over 4 MiB falls back to its modified time, which on Windows can lag a Codex rollout's last write. It is about 30 minutes for Codex (OpenAI's default), about 15 minutes for Agy on Gemini (measured on local logs; Google documents none), and 5 minutes for Agy on Claude models (Anthropic's default, assumed: whether Agy asks for a longer TTL is not known). For Copilot it is 30 minutes on GPT models, as its log says, and 5 on others, assumed. These are estimates, since providers may evict a cache sooner or keep it longer; see [docs/cache-reuse.md](docs/cache-reuse.md).
-- The end notice gives the window. `result` on an ended run adds `cache` (`likelyWarm`, `idleMinutes`, `windowMinutes`, `advice`). A `run` call with `resume` adds `cache` to its start result too, and its note says when the resume will send the conversation uncached, from age, a new model or a new effort on Agy; a new effort on Codex adds a caution only. It still runs.
+- The end notice gives the window in one line. `result` on an ended run adds `cache` (`likelyWarm`, `idleMinutes`, `windowMinutes`, `advice`). A `run` call with `resume` adds `cache` to its start result too, and its note says when the resume will send the conversation uncached, from age, a new model or a new effort on Agy; a new effort on Codex adds a caution only. It still runs.
 
 Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a resumed run:
 
@@ -222,7 +254,7 @@ Text in the band uses Outfit, embedded as a subset under the SIL Open Font Licen
 
 ### Adding a harness
 
-Everything true of one harness only is in its own file in `hooks/harness/`: how it starts and resumes, its read and write limits, launcher notes, settings, abilities, run log, prompt cache window, plan limits, how it is recognised in a shell command, and its character.
+Everything true of one harness only is in its own file in `hooks/harness/`: how it starts and resumes, its read and write limits, launcher notes, settings, abilities, run log, prompt cache window, plan limits, how it is recognised in a shell command, what its log says it did (for the checks), and its character.
 `hooks/harness/types.ts` lists those parts; the shared code asks the entry and names no harness.
 To add one, write its file, add it to `hooks/harness/index.ts` and add its id to `types/index.d.ts`.
 
