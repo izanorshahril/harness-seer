@@ -83,6 +83,8 @@ export type Run = {
   /** What a `run` tool run may do, kept so a follow-up gets the same. Never shared. */
   access?: 'read' | 'write'
   approvals?: 'review'
+  /** Its conversation had automatic review, in this run or an earlier one. Unlike `approvals`, it grants a follow-up nothing. Never shared. */
+  reviewed?: boolean
   /** The folder a `run` tool run works in, absolute. Never shared. */
   cwd?: string
   /** The earlier run whose conversation this one continues. Never shared. */

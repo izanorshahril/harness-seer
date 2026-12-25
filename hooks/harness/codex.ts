@@ -191,8 +191,8 @@ export const codex: Harness = {
     // The older Windows sandbox lets even a read-only run delete files in the home folder, and breaks
     // PowerShell 7 pipes. Named outright, so a PC without MXC refuses commands instead of falling back.
     if (windows) argv.push('-c', 'windows.sandbox="mxc"')
-    // A conversation keeps its automatic review when resumed, whatever -s says: without this, a read follow-up of a
-    // reviewed run could have a command approved outside its read-only sandbox.
+    // A conversation keeps its automatic review when resumed, whatever -s says: without this, a read follow-up
+    // of a reviewed run could have a command approved outside its read-only sandbox.
     if (reviewed && !review) argv.push('-c', 'approval_policy="never"')
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)

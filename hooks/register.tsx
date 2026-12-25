@@ -844,6 +844,8 @@ export const register: Register = (on, options) => {
     const canReview = harness.can.review && access === 'write'
     if (input.approvals && !canReview) return { deny: `approvals: "review" is available only for ${anyOf(among.filter(one => one.can.review).map(one => one.name))} write runs.` }
     const review = canReview && (input.approvals ?? earlier?.approvals) === 'review'
+    // Asked of every run of the conversation, not only the one resumed: a sibling follow-up may have been the reviewed one.
+    const reviewed = earlier !== undefined && (await read($, runs)).some(one => one.kind === kind && one.logId === earlier.logId && (one.reviewed || one.approvals === 'review'))
 
     const now = await $.clock.now()
     const id = newId(kind, now)
@@ -897,6 +899,7 @@ export const register: Register = (on, options) => {
       access,
       outputPath,
       ...(review ? { approvals: 'review' as const } : {}),
+      ...(review || reviewed ? { reviewed: true } : {}),
       cwd,
       // Its log is the earlier run's, which began long before this run, so it is named here and not searched for.
       ...(earlier ? { resumes: earlier.id, logId: earlier.logId } : newConversation ? { logId: newConversation } : {}),
@@ -906,7 +909,7 @@ export const register: Register = (on, options) => {
     })
 
     const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review) + prompt
-    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, reviewed: earlier?.approvals === 'review', options: settings })
+    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, reviewed, options: settings })
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })

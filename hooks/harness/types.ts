@@ -37,7 +37,7 @@ export type Ask = {
   options: Options
   /** The CLI may approve commands outside its sandbox by itself. */
   review: boolean
-  /** The run being continued had that review, which its conversation may keep unless it is turned off. */
+  /** An earlier run of the conversation had that review, which the conversation may keep unless it is turned off. */
   reviewed?: boolean
 }
 

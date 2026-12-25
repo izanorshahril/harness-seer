@@ -1431,6 +1431,40 @@ test('only Codex writes may request review and write follow-ups keep it before r
   expect(host.seen[3]?.argv).not.toContain('approval_policy="never"')
 })
 
+test('once reviewed, a conversation has review turned off in every later run that does not ask for it', async ($, on) => {
+  const host = resumeHost(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const go = async (more: Record<string, unknown>) => {
+    const ends = host.notices.length + 1
+    const out = await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'go on', ...more } as never)
+    expect(out.deny).toBeUndefined()
+    await settle(() => host.notices.length >= ends)
+    const argv = host.seen.at(-1)?.argv ?? []
+    const sandbox = argv.includes('--approve-for-me') ? 'reviewed' : argv[argv.indexOf('-s') + 1]
+    return { id: (JSON.parse(String(out.result)) as { id: string }).id, limits: [sandbox, argv.includes('approval_policy="never"')] }
+  }
+  const first = await go({ access: 'write', approvals: 'review', cwd: 'D:/r/app' })
+  expect(first.limits).toEqual(['reviewed', false])
+  const read1 = await go({ resume: first.id, access: 'read' })
+  expect(read1.limits).toEqual(['read-only', true])
+  const read2 = await go({ resume: read1.id })
+  expect(read2.limits).toEqual(['read-only', true])
+  // Write access alone does not bring the review back.
+  const write = await go({ resume: read2.id, access: 'write' })
+  expect(write.limits).toEqual(['workspace-write', true])
+  const write2 = await go({ resume: write.id })
+  expect(write2.limits).toEqual(['workspace-write', true])
+  // Asked for again, it is on again.
+  expect((await go({ resume: write2.id, approvals: 'review' })).limits).toEqual(['reviewed', false])
+
+  // The reviewed run need not be the one resumed: both continue one conversation.
+  const plain = await go({ access: 'write', cwd: 'D:/r/app' })
+  expect(plain.limits).toEqual(['workspace-write', false])
+  expect((await go({ resume: plain.id })).limits).toEqual(['workspace-write', false])
+  expect((await go({ resume: plain.id, approvals: 'review' })).limits).toEqual(['reviewed', false])
+  expect((await go({ resume: plain.id })).limits).toEqual(['workspace-write', true])
+})
+
 test('result keeps short answers and the UTF-8 head of long ones, with both streams on disk', async ($, on) => {
   stubEngine(on)
   windowsRepo(on, [])
