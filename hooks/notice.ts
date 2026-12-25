@@ -6,7 +6,7 @@ import type { Run, RunGroup, RunState } from '../types'
 export const NOTICE_ANSWER = 2000
 
 // A worker's text stays inside its own block: it can neither close it nor pass for the engine's tags.
-const contained = (text: string) => text.replace(/<(?=\/?(?:worker-answer|task-notification|system-reminder)\b)/gi, '&lt;')
+export const contained = (text: string) => text.replace(/<(?=\/?(?:worker-answer|task-notification|system-reminder)\b)/gi, '&lt;')
 
 const headOf = (text: string, max: number) => text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max)
 

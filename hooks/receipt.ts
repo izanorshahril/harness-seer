@@ -3,6 +3,7 @@
 import type { Check, Receipt } from '../types'
 import type { Step } from './harness/types'
 import { maskQuoted, redact, withoutHeredocs, wordsOf } from './logic'
+import { contained } from './notice'
 
 const MAX_COMMAND = 200
 /** Checks kept on a run; the count says how many there were. */
@@ -40,9 +41,9 @@ const piecesOf = (command: string): Piece[] => {
     from = hit.index + hit[0].length
   }
   add(text.length, '')
-  // A brace after the last statement (`if (x) { npm test }`) still means it may not have run.
+  // A brace or trailing `&` after the last statement still means it may not have run or waited.
   const end = out.at(-1)
-  if (end && /[{}]/.test(before)) end.after = before
+  if (end && /[{}&]/.test(before)) end.after = before
   return out
 }
 
@@ -108,7 +109,7 @@ const kindOf = (words: readonly string[]): CheckKind | undefined => {
   const [sub = '', next = ''] = plain
   const has = (flag: RegExp) => rest.some(word => flag.test(word))
   if (TESTS.test(program)) return 'test'
-  if (LINTS.test(program)) return 'lint'
+  if (LINTS.test(program)) return has(/^--(?:fix|write)$/) ? undefined : 'lint'
   if (TYPES.test(program)) return 'types'
   if (BUILDS.test(program)) return 'build'
   switch (program) {
@@ -165,9 +166,9 @@ const kindOf = (words: readonly string[]): CheckKind | undefined => {
     case 'cypress':
       return sub === 'test' || sub === 'run' ? 'test' : undefined
     case 'biome':
-      return /^(?:check|lint|ci)$/.test(sub) ? 'lint' : undefined
+      return /^(?:check|lint|ci)$/.test(sub) && !has(/^--(?:fix|write)$/) ? 'lint' : undefined
     case 'ruff':
-      return sub === 'check' || (sub === 'format' && has(/^--(?:check|diff)$/)) ? 'lint' : undefined
+      return (sub === 'check' && !has(/^--fix$/)) || (sub === 'format' && has(/^--(?:check|diff)$/)) ? 'lint' : undefined
     case 'prettier':
     case 'black':
     case 'isort':
@@ -274,7 +275,7 @@ export const receiptText = (receipt: Receipt | undefined): string => {
   }
   const rows = [...last.values()].reverse().sort((a, b) => badness(a.check) - badness(b.check))
   const line = ({ check, times }: { check: Check; times: number }) => {
-    const text = redact(check.command)
+    const text = contained(redact(check.command))
     const exit = check.exit === null ? 'exit unknown' : `exit ${check.exit}${check.partOfLine ? ' of a longer command line' : ''}`
     return `- ${check.kind}, ${exit}${times > 1 ? `, last of ${times}` : ''}: ${text.length > 90 ? `${text.slice(0, 89)}…` : text}`
   }

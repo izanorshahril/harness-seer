@@ -63,7 +63,7 @@ const PASS = /^(?:run|x|exec|python3?|py|node|bun|deno|tsx)(?:\.exe)?$/i
 const INLINE = /^--?(?:c|e|p|command|encodedcommand|eval|print|m)$/i
 // One word: quoted (spaces and escapes allowed) or bare. Each character is read once, so long words cost linear time.
 const WORD = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g
-const SEPARATOR = /[;|&(\n{]/g
+const SEPARATOR = /[;|&(\n{}]/g
 // Double quotes take backslash escapes; both kinds may span lines.
 const QUOTED = /"(?:[^"\\]|\\.)*"|'[^']*'/g
 // Same length as the command, separators inside quotes made inert, so positions map back to the original.

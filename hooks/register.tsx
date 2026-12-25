@@ -916,15 +916,21 @@ export const register: Register = (on, options) => {
       return { deny: summary }
     }
     // Joined once the process is started, so a refused call never holds a group up. If joining fails, it reports alone.
+    let joinedGroup: string | undefined
     if (groupName) {
-      let groupId: string | undefined
       const fresh = `group-${now.toString(36)}-${seq}`
-      await editGroups($, list => {
-        const joined = joinGroup(list, groupName, id, e.agentId ?? 'main', fresh)
-        groupId = joined.find(one => one.name === groupName)?.id
-        return joined
-      }).catch(() => undefined)
-      if (groupId) await patchRun($, id, { group: groupId }).catch(() => undefined)
+      try {
+        let candidate: string | undefined
+        await editGroups($, list => {
+          const joined = joinGroup(list, groupName, id, e.agentId ?? 'main', fresh)
+          candidate = joined.find(one => one.name === groupName)?.id
+          return joined
+        })
+        joinedGroup = candidate
+      } catch {
+        // Joining failed: it reports alone.
+      }
+      if (joinedGroup) await patchRun($, id, { group: joinedGroup }).catch(() => undefined)
     }
     let cancelled = false
     stops.set(id, () => {
@@ -999,7 +1005,7 @@ export const register: Register = (on, options) => {
         if (receipt) await patchRun($, id, { receipt })
         const ended = (await read($, runs)).find(one => one.id === id)
         // A run its owner cancelled wakes nobody, unless a group waits for it.
-        if (!cancelled || groupName) {
+        if (!cancelled || joinedGroup) {
           const cache = ended ? cacheStateOf(await withLastRequest($, ended), await $.clock.now()) : undefined
           const saved = outputError || (outputPath ? `Full output: ${outputPath}` : '')
           const lines = [
@@ -1015,7 +1021,7 @@ export const register: Register = (on, options) => {
         }
       } catch {
         // Building the notice failed: a bare one still tells the caller, and still ends its group.
-        if (!cancelled || groupName) await report($, id, state, `Run ${id} (${kind}) ended: ${state}. Read it with ${RESULT_TOOL}.`, kind).catch(() => undefined)
+        if (!cancelled || joinedGroup) await report($, id, state, `Run ${id} (${kind}) ended: ${state}. Read it with ${RESULT_TOOL}.`, kind).catch(() => undefined)
       }
     })()
 
@@ -1028,7 +1034,7 @@ export const register: Register = (on, options) => {
         ...(earlier ? { resumes: earlier.id } : {}),
         ...where,
         ...(cache ? { cache: { likelyWarm: cache.likelyWarm, idleMinutes: cache.idleMinutes, windowMinutes: cache.windowMinutes } } : {}),
-        note: `Started. ${groupName ? `Group "${groupName}" reports in one notice when all its runs have ended.` : 'A notice brings its answer.'}${cacheNote}`,
+        note: `Started. ${joinedGroup ? `Group "${groupName}" reports in one notice when all its runs have ended.` : 'A notice brings its answer.'}${cacheNote}`,
       }),
     }
   }).catch(() => ({ deny: 'harness-seer: the run tool failed to start.' }))
