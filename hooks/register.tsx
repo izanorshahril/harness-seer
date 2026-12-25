@@ -1264,8 +1264,18 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    const result = yield* next(e)
     const agentId = e.agentId
+    if (agentId) {
+      try {
+        // Only a request names a subagent's effort: neither its spawn nor its usage does.
+        const effort = String(e.effort ?? 'default')
+        if ((await read($, runs)).some(run => run.agentId === agentId && run.effort !== effort))
+          await update($, runs, list => list.map(run => (run.agentId === agentId ? { ...run, effort } : run)))
+      } catch {
+        // The request still goes out.
+      }
+    }
+    const result = yield* next(e)
     const usage = result.usage
     if (agentId && usage) {
       await update($, runs, list =>

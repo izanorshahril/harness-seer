@@ -645,6 +645,31 @@ test('a subagent shows with its model and ends with its turn', async ($, on) => 
   await ui.unmount()
 })
 
+test('a subagent row shows the effort its requests carry', async ($, on) => {
+  stubEngine(on)
+  on('agent.spawn', () => ({ agentId: 'ag1', model: 'claude-haiku-5-5' }))
+  // No usage: the effort comes from the request, not from its answer.
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as never
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.agent.spawn({ prompt: 'p', description: 'Find things', subagentType: 'Explore' } as never)
+  const rowAfter = async (agentId: string | undefined, effort: 'low' | 'high' | undefined) => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-haiku-5-5', messageCount: 1, agentId, effort } as never)) void _
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const row = (await ui.find({ type: 'Text', text: /claude-haiku-5-5/ }))?.text
+    await ui.unmount()
+    return row
+  }
+  expect(await rowAfter('ag1', 'high')).toContain('claude-haiku-5-5 high')
+  // The main loop's effort is not the subagent's.
+  expect(await rowAfter(undefined, 'low')).toContain('claude-haiku-5-5 high')
+  // A model that takes no effort sends none.
+  const none = await rowAfter('ag1', undefined)
+  expect(none).toContain('claude-haiku-5-5')
+  expect(none).not.toMatch(/high|low|default/)
+})
+
 test('the result tool refuses an unknown id', async ($, on) => {
   stubEngine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
