@@ -36,6 +36,7 @@ import {
   nextLook,
   progressOf,
   redact,
+  refusedArguments,
   resumeRefusal,
   runLogSteps,
   runLogUsage,
@@ -905,7 +906,7 @@ export const register: Register = (on, options) => {
     })
 
     const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review) + prompt
-    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, options: settings })
+    const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, reviewed: earlier?.approvals === 'review', options: settings })
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {
       child = $.process.spawn({ argv, cwd: place.cwd, input: stdin, ...(launch.env ? { env: launch.env } : {}) })
@@ -975,6 +976,7 @@ export const register: Register = (on, options) => {
           void Promise.resolve(child.return?.(undefined as never)).catch(() => undefined)
         }
         outputError = await file.finish()
+        if (!cancelled && !failure && code === 2 && !answer.trim()) failure = refusedArguments(harness.name, diagnostics)
         state = cancelled ? 'cancelled' : failure || code !== 0 ? 'failed' : 'done'
         await patchRun($, id, {
           state,

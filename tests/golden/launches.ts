@@ -171,12 +171,10 @@ export const LAUNCHES = {
       "argv": [
         "C:\\bin\\codex.exe",
         "exec",
-        "-s",
-        "workspace-write",
+        "--approve-for-me",
         "--skip-git-repo-check",
         "-c",
         "windows.sandbox=\"mxc\"",
-        "--approve-for-me",
         "-"
       ],
       "cwd": "C:/Users/u/.claude/harness-seer/worktrees/app-codex-ID/sub",
@@ -190,12 +188,10 @@ export const LAUNCHES = {
       "argv": [
         "C:\\bin\\codex.exe",
         "exec",
-        "-s",
-        "workspace-write",
+        "--approve-for-me",
         "--skip-git-repo-check",
         "-c",
         "windows.sandbox=\"mxc\"",
-        "--approve-for-me",
         "resume",
         "01a26f86-6205-7f22-824e-000000000009",
         "-"
@@ -548,10 +544,8 @@ export const LAUNCHES = {
       "argv": [
         "codex",
         "exec",
-        "-s",
-        "workspace-write",
-        "--skip-git-repo-check",
         "--approve-for-me",
+        "--skip-git-repo-check",
         "-"
       ],
       "cwd": "/home/u/.claude/harness-seer/worktrees/app-codex-ID/sub",
@@ -561,10 +555,8 @@ export const LAUNCHES = {
       "argv": [
         "codex",
         "exec",
-        "-s",
-        "workspace-write",
-        "--skip-git-repo-check",
         "--approve-for-me",
+        "--skip-git-repo-check",
         "resume",
         "01a26f86-6205-7f22-824e-000000000009",
         "-"

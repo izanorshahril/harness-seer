@@ -165,6 +165,15 @@ export const flagValue = (command: string, flags: readonly string[]): string => 
 
 export const tail = (text: string, max: number): string => (text.length > max ? text.slice(text.length - max) : text)
 
+/**
+ * Why a CLI would not start: its argument parser's `error:` line, which the usage text after it would push out of a summary.
+ * Only at the very start: later on, it may be the output of a command the worker ran.
+ */
+export const refusedArguments = (name: string, errors: string): string => {
+  const why = /^\s*error: (.+)/.exec(errors)?.[1]?.trim()
+  return why && /^Usage: /m.test(errors) ? `${name} refused its launch arguments, so no work was done: ${why.slice(0, 200)}. This is a mismatch between harness-seer and the installed CLI version, not a problem in the brief.` : ''
+}
+
 export const summarize = (text: string): string =>
   text
     .split(/\r?\n/)

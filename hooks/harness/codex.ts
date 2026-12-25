@@ -183,13 +183,17 @@ export const codex: Harness = {
 
   launch,
   // Write access lets the agent edit files in its working directory and no further: the workspace-write sandbox.
-  command({ exe, brief, access, model, effort, windows, conversation, review }) {
+  command({ exe, brief, access, model, effort, windows, conversation, review, reviewed }) {
     // Outside a git repository Codex refuses to start; the sandbox, not the repository, bounds its writes.
-    const argv = [exe, 'exec', '-s', access === 'write' ? 'workspace-write' : 'read-only', '--skip-git-repo-check']
+    // --approve-for-me sets the workspace-write sandbox itself, over the saved settings, and Codex refuses it next to -s.
+    const limits = review ? ['--approve-for-me'] : ['-s', access === 'write' ? 'workspace-write' : 'read-only']
+    const argv = [exe, 'exec', ...limits, '--skip-git-repo-check']
     // The older Windows sandbox lets even a read-only run delete files in the home folder, and breaks
     // PowerShell 7 pipes. Named outright, so a PC without MXC refuses commands instead of falling back.
     if (windows) argv.push('-c', 'windows.sandbox="mxc"')
-    if (review) argv.push('--approve-for-me')
+    // A conversation keeps its automatic review when resumed, whatever -s says: without this, a read follow-up of a
+    // reviewed run could have a command approved outside its read-only sandbox.
+    if (reviewed && !review) argv.push('-c', 'approval_policy="never"')
     if (model) argv.push('-m', model)
     if (effort) argv.push('-c', `model_reasoning_effort="${effort}"`)
     // `resume` takes no -s of its own: the sandbox and the rest must come before it, where they apply to it too.

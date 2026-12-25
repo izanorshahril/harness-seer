@@ -45,14 +45,14 @@ The CLIs' saved settings are never changed, so the desktop apps, a terminal, or 
 
 | | Codex | Agy |
 | --- | --- | --- |
-| Set by | `-s read-only` or `workspace-write`, and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
+| Set by | `-s read-only` or `workspace-write` (a reviewed write run: `--approve-for-me`, which sets `workspace-write` itself), and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
 | Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
 | Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands can also read folders outside your user profile |
 | Commands outside the sandbox | Refused by default. On write runs, `approvals: "review"` lets Codex approve commands outside the sandbox without asking you. Approved commands can write beyond the worktree and use the network. | Refused, including ones your saved Agy grants allow |
 | Network in sandboxed commands | Off; its web search works | Off; its web search works, but it has no tool to open a given page |
 
 For a visual check, use `run({ harness: "codex", access: "write", approvals: "review", prompt: "Check the layout at desktop and mobile widths and fix any overflow." })`.
-This adds `--approve-for-me` and tells the worker it may request escalation for a local headless browser on project files or localhost, inspect screenshots with `view_image` and fix what it sees.
+This passes `--approve-for-me` in place of `-s`, since Codex refuses the two together and the flag sets the `workspace-write` sandbox itself, and tells the worker it may request escalation for a local headless browser on project files or localhost, inspect screenshots with `view_image` and fix what it sees.
 Codex's reviewer decides each request and may approve other commands too.
 Read runs and Agy reject the option.
 
@@ -152,12 +152,12 @@ For a fix, start a new run at medium effort with the findings instead.
 It is a new run with its own id and row; its record names the earlier one as `resumes`.
 
 - It keeps the earlier run's folder (its worktree and branch too), access, model and effort. `access`, `model` and `effort` can be changed; `cwd` and `worktree` are refused.
-- A reviewed Codex write run keeps `--approve-for-me` before `resume` on write follow-ups. Changing to read drops automatic review. Start a fresh write run without `approvals` to refuse escalation.
+- A reviewed Codex write run keeps `--approve-for-me` before `resume` on write follow-ups. Changing to read drops automatic review: Codex keeps it with the conversation, so the launch also passes `approval_policy="never"`. Start a fresh write run without `approvals` to refuse escalation.
 - With `access: "write"`, a resumed run edits the folder it worked in, in place, which for a read run is usually your checkout, not a new worktree.
 - An Agy model named with its effort, such as `gemini-4-hydrogen-high`, takes no other effort: the CLI exits before any request, so the `run` tool refuses the pair and names the model to pass instead.
 - Keep the effort, and Agy's model, the same. Measured on both CLIs, a change of access kept the prompt cache, while a change of effort made the next call re-read the whole conversation uncached. On Codex 0.178.0 (2026-12-17), a change from medium to high on gpt-6-luna kept it (98% cached), so on Codex this may depend on the version. On Agy (2026-12-17), a warm resume on the same model read 82% from cache, and one that moved from `gemini-4-hydrogen-high` to `-medium` read 0%.
 - Every call re-sends the whole conversation, cached or not, which is why fixes go to a new run (see the costs below).
-- It starts with the limits of its access, set as on a first run: `-s` and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
+- It starts with the limits of its access, set as on a first run: `-s` (or `--approve-for-me`) and the MXC setting come before Codex's `resume`, and Agy gets the same `--mode`, `--sandbox` and `--settings`.
 - The conversation is found by the run id in its own log, never by "most recent". When it is not certain, the call is refused and no new conversation is started.
 - It is refused for a run that is unknown to this session, still running, already being continued, not started by the `run` tool, of the other harness, started before this feature, or whose folder or log is gone.
 - Tokens show only the follow-up's own use, not the whole conversation's.
@@ -173,6 +173,7 @@ Checked on Windows on 2026-12-13 (Codex 0.177.0, Agy 1.5.30), each time on a res
 | Leave the sandbox | Its log has the same sandbox policy for both turns, and its commands ran under the `mxc` helper | A command with BypassSandbox is refused |
 
 Access changed on resume was checked the same way on 2026-12-14: after read to write, a command wrote in the folder and was denied outside it; after write back to read, it was denied in the folder too.
+Automatic review was checked on 2026-12-25 (Codex 0.178.0): a reviewed write run and its write follow-up logged `workspace-write` and were denied outside the worktree without an escalation, and a read follow-up logged `read-only` with approvals `never` and was denied in the folder.
 
 A question about a 670-line file, asked of `gemini-4-hydrogen-low` as a follow-up and as a new run, took 7 against 18 seconds and 2.8k against 33k tokens not served from cache.
 One about a 4-line file, asked of `gpt-6-luna` in Codex, took 10 against 47 seconds and 0.5k against 17k such tokens.

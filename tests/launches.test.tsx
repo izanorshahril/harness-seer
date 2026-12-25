@@ -1,10 +1,12 @@
 // What Codex and Agy are started with, and how they are drawn, against values captured from the code
 // before each harness had a file of its own (fe002a4). Not to be updated to make a change pass:
 // a difference here means a launch changed.
+// Corrected once, on 2026-12-25: the four reviewed Codex launches held `-s` next to `--approve-for-me`, which Codex refuses.
 
 import { expect, test } from 'claude-code/testing'
 
 import { LOOKS, bandSvg, critterSvg } from '../hooks/art'
+import { codex } from '../hooks/harness/codex'
 import type { Kind, RunState } from '../types'
 import { LAUNCHES } from './golden/launches'
 import { DRAWINGS, PANES, TOOLS } from './golden/shown'
@@ -151,6 +153,26 @@ for (const os of ['windows', 'unix'] as const) {
     for (const name of Object.keys(now)) expect(now[name]).toEqual(then[name])
   })
 }
+
+test('a Codex launch sets its sandbox exactly once: by --approve-for-me when reviewed, else by -s', () => {
+  for (const access of ['read', 'write'] as const)
+    for (const review of access === 'write' ? [true, false] : [false])
+      for (const reviewed of [true, false])
+        for (const windows of [true, false])
+          for (const conversation of [undefined, 'c1'])
+            for (const model of ['', 'm1']) {
+              const { argv } = codex.command({ exe: 'codex', brief: 'b', access, model, effort: model && 'low', windows, conversation, review, reviewed, options: {} })
+              const at = argv.indexOf('-s')
+              // Codex exits on the two together, and takes its saved sandbox, which may be full access, on neither.
+              expect([argv.includes('--approve-for-me'), at >= 0]).toEqual([review, !review])
+              if (at >= 0) expect(argv[at + 1]).toBe(access === 'write' ? 'workspace-write' : 'read-only')
+              expect(argv.includes('windows.sandbox="mxc"')).toBe(windows)
+              expect(argv.includes('approval_policy="never"')).toBe(reviewed && !review)
+              expect(argv.join(' ')).not.toContain('bypass')
+              // `resume` refuses the sandbox flags after it.
+              if (conversation) expect(argv.slice(-3)).toEqual(['resume', conversation, '-'])
+            }
+})
 
 test('the characters and the band are drawn exactly as before', () => {
   const drawn: Record<string, string> = {}
