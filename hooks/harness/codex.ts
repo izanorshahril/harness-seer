@@ -207,8 +207,9 @@ export const codex: Harness = {
 
   notes({ access, shell }) {
     const lines = shell ? [`Your shell is ${shell}.`] : []
-    // Codex's exec cells default to a 1-second yield, and each wait poll re-reads the whole context.
-    lines.push('Give builds, tests and any command that takes more than a few seconds a long yield_time_ms, 30000 or more, and wait for it with long yields rather than polling every second, since each poll re-reads this whole conversation.')
+    // Codex's exec cells default to a 1-second yield, one shell command waits at most 30 s on Windows
+    // (CLI 0.180.0), and each wait call re-reads the whole context. Yields end when the command does.
+    lines.push('Run builds, tests and any command that takes more than a few seconds in one exec cell whose own yield_time_ms is 180000: start the command there with yield_time_ms 30000, and while its result still has a session id, wait in that same cell with an empty write_stdin of 180000. Every yield ends as soon as the command does, so a long one costs nothing, while each extra wait call re-reads this whole conversation.')
     if (access === 'write') lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
     return lines
   },
