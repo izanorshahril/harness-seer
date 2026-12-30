@@ -266,7 +266,7 @@ export const agy: Harness = {
     read: 'Agy plan mode',
     write: 'Agy accept-edits mode with its sandbox on',
     reach: () =>
-      "Agy can read only cwd, the repository's main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there; it cannot link Rust builds.",
+      "Agy can read only cwd, the repository's main checkout, its skill and plugin folders and the temp folder, and a refused action ends its run with no answer, so keep its briefs there. On Windows, Rust builds may need vcvars64.bat before Cargo. One dependency-free build linked successfully this way. cargo test was not checked.",
     effort: 'Agy refuses the run',
   },
 

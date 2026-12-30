@@ -65,7 +65,8 @@ export const PANES: Record<string, unknown> = {
 }
 
 // Captured again on 2026-12-24: the tool text now says that a notice brings the answer and that runs can share a group.
+// And on 2026-12-27: a fix now goes to the reviewer while its cache is warm, else to a new run.
 export const TOOLS: string[] = [
-  "run 6431fcb4:2049 683c3065:2127",
+  "run 4e7b1755:2293 683c3065:2127",
   "result f7c596:181 400648ad:55"
 ]
