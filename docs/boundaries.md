@@ -12,11 +12,16 @@ If Git finds the repository but cannot create the worktree, the tool refuses the
 | --- | --- | --- |
 | Set by | `-s read-only` or `workspace-write` (a reviewed write run: `--approve-for-me`, which sets `workspace-write` itself), and on Windows `windows.sandbox="mxc"` | `--sandbox` and a `--settings` object for the session |
 | Writes and deletes | Read runs: none. Write runs: the working folder and temp folders | Read runs: not the working folder. Write runs: the working folder and temp folders |
-| Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands can also read folders outside your user profile |
+| Reads | The whole disk | The working folder, temp folders, the repository's main checkout, and its skills and plugins in `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/config/skills` and `~/.gemini/config/plugins`; its sandboxed commands may also read other folders outside your user profile, but do not count on it: on Agy 1.6.6 one could not see a project on another drive |
 | Commands outside the sandbox | Refused by default. On write runs, `approvals: "review"` lets Codex approve commands outside the sandbox without asking you. Approved commands can write beyond the worktree and use the network. | Refused, including ones your saved Agy grants allow |
 | Network in sandboxed commands | Off; its web search works | Off; its web search works, but it has no tool to open a given page |
 
-For a visual check, use `run({ harness: "codex", access: "write", approvals: "review", prompt: "Check the layout at desktop and mobile widths and fix any overflow." })`.
+On Windows, a write run can look at a page without leaving its sandbox, and its launcher note says how.
+Chromium's own sandbox cannot start inside the CLI's, so the browser runs with `--no-sandbox` and only the CLI's sandbox holds it; the note limits it to the project's own files or localhost.
+It needs Playwright's headless Chromium (`chromium_headless_shell`) already in `%LOCALAPPDATA%\ms-playwright`: in both sandboxes the installed Edge ends about a second after it starts, and Chrome opens no DevTools port.
+A read run cannot start a browser, so give a visual review write access.
+
+If that is not enough, let Codex ask to leave its sandbox: `run({ harness: "codex", access: "write", approvals: "review", prompt: "Check the layout at desktop and mobile widths and fix any overflow." })`.
 This passes `--approve-for-me` in place of `-s`, since Codex refuses the two together and the flag sets the `workspace-write` sandbox itself, and tells the worker it may request escalation for a local headless browser on project files or localhost, inspect screenshots with `view_image` and fix what it sees.
 Codex's reviewer decides each request and may approve other commands too.
 Read runs and Agy reject the option.

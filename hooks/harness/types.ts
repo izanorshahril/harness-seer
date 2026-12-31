@@ -44,7 +44,7 @@ export type Ask = {
 export type Command = { argv: string[]; input?: string }
 
 /** What a launcher note may depend on. */
-export type NoteFacts = { access: Access; shell?: string; main?: string; effort: string; review: boolean }
+export type NoteFacts = { access: Access; shell?: string; main?: string; effort: string; review: boolean; windows: boolean }
 
 /** A usage window: how much is used and when it resets. */
 export type Limit = { usedPercent: number; windowMinutes: number; resetsAt?: number }

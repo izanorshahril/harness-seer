@@ -6,6 +6,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { LOOKS, bandSvg, critterSvg } from '../hooks/art'
+import { agy } from '../hooks/harness/agy'
 import { codex } from '../hooks/harness/codex'
 import type { Kind, RunState } from '../types'
 import { LAUNCHES } from './golden/launches'
@@ -213,4 +214,16 @@ test('the run tool and the pane read exactly as before', async ($, on) => {
   }
   expect(panes).toEqual(PANES)
   expect(tool).toEqual(TOOLS)
+})
+
+test('only a write run on Windows is told how to open a browser in its sandbox', () => {
+  for (const harness of [codex, agy])
+    for (const access of ['read', 'write'] as const)
+      for (const windows of [true, false]) {
+        const text = harness.closing({ access, effort: '', review: false, windows }).join(' ')
+        expect(text.includes('--no-sandbox')).toBe(access === 'write' && windows)
+        // Without its own sandbox the browser is held only by the CLI's, so the flag never comes without its limit.
+        if (text.includes('--no-sandbox')) expect(text).toContain('only inside your sandbox')
+        expect(text).toContain('do not retry it')
+      }
 })

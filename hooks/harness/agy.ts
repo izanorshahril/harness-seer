@@ -2,7 +2,7 @@
 
 import type { EngineInterface } from 'claude-code'
 
-import { CANNOT_START, UUID, exeOf, jsonLines, windowName } from './shared'
+import { CANNOT_START, UUID, exeOf, jsonLines, seePage, windowName } from './shared'
 import type { Harness, HostFacts, Launch, Limit, LogUsage, Step } from './types'
 
 // ---------- Start ----------
@@ -260,7 +260,10 @@ export const agy: Harness = {
       ...(access === 'write' ? ['Do not commit: leave your changes in the working tree for the caller.'] : []),
     ]
   },
-  closing: () => [CANNOT_START],
+  closing: ({ access, windows }) => [
+    ...(access === 'write' && windows ? [seePage('Open its screenshots with your file reader')] : []),
+    CANNOT_START,
+  ],
   tool: {
     cli: 'Agy CLI',
     read: 'Agy plan mode',

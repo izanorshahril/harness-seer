@@ -1449,7 +1449,7 @@ test('only Codex writes may request review and write follow-ups keep it before r
   expect(host.seen.length).toBe(4)
   for (const child of host.seen.slice(2)) {
     expect(child.argv).not.toContain('--approve-for-me')
-    expect(child.input).not.toContain('view_image')
+    expect(child.input).not.toContain('escalation')
   }
   // The conversation keeps automatic review, so the read follow-up must turn it off; a new run has none to turn off.
   expect(host.seen[2]?.argv.slice(1, 9)).toEqual(['exec', '-s', 'read-only', '--skip-git-repo-check', '-c', 'windows.sandbox="mxc"', '-c', 'approval_policy="never"'])

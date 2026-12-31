@@ -233,8 +233,9 @@ const launchNote = (
   earlier?: { id: string; access: Access },
   effort = '',
   review = false,
+  windows = false,
 ) => {
-  const facts = { access, shell, main: project.main, effort, review }
+  const facts = { access, shell, main: project.main, effort, review, windows }
   const lines: string[] = []
   if (earlier) {
     const limits =
@@ -686,7 +687,7 @@ const runTool = (among: readonly Harness[], options: Options) => {
   const sentences = (pick: (part: Harness['tool']) => string | undefined) => each(pick).map(text => ` ${text}`).join('')
   return {
     description:
-      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Resume a warm reviewer with write access only if you want edits in its original folder. A resume creates no worktree. Keep the same model and effort and send only confirmed findings (path:line, reason, expected behaviour). For a separate worktree or a cold cache, start a new write run at medium effort with those findings. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (its notice says how long); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach?.(options))} Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends, a notice brings its answer (cut past 2,000 characters, with the output file's path) and the checks its log shows, so do not poll. Do not pass secrets in the prompt.`,
+      `Start a ${anyOf(each(part => part.cli))} run in the background and track it in the Runs pane. access "read" (default) is for reviews and research: ${each(part => part.read).join(', ')}, run in cwd. access "write" is for implementation: the agent edits files itself (${each(part => part.write).join(', ')}), by default in a new git worktree made from HEAD of cwd's repository on branch harness/<run id>; the result names the worktree and branch. That worktree lacks the checkout's uncommitted and git-ignored files, so give briefs by absolute path, or pass worktree: false to edit cwd in place (needed to change uncommitted work).${sentences(part => part.commits)} Resume a warm reviewer with write access only if you want edits in its original folder. A resume creates no worktree. Keep the same model and effort and send only confirmed findings (path:line, reason, expected behaviour). For a separate worktree or a cold cache, start a new write run at medium effort with those findings. To fix uncommitted changes, pass the folder that has them, such as the worktree of an earlier run, as cwd with worktree: false; a new worktree would not have them. To ask an ended run about its answer or findings, pass resume: "<its run id>": the same conversation goes on in the same folder. Resume while its prompt cache is likely warm (its notice says how long); after that, a resume sends the whole conversation again uncached. Keep its model and effort: a new model re-reads the whole conversation uncached, and a new effort may too. A cwd outside any git repository runs in place.${sentences(part => part.reach?.(options))} A run that must look at a page needs access "write", a review too, since a read run cannot start a browser. Run builds, commits and browser checks they could not do yourself. Returns a run id at once; when the run ends, a notice brings its answer (cut past 2,000 characters, with the output file's path) and the checks its log shows, so do not poll. Do not pass secrets in the prompt.`,
     efforts: [...new Set(among.flatMap(one => one.efforts))],
     effort: `${each(part => part.effort).join(', and ')}.${sentences(part => part.effortMore)}`,
     approvals: `${sentences(part => part.approvals).trim()} Inherited on write resumes. Otherwise escalation is refused.`,
@@ -908,7 +909,7 @@ export const register: Register = (on, options) => {
       throw err
     })
 
-    const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review) + prompt
+    const brief = launchNote(id, harness, access, place, launch.shell, project, earlier, effort, review, windows) + prompt
     const { argv, input: stdin } = harness.command({ exe: launch.exe, brief, access, model, effort, windows, home, main: project.main, conversation, newConversation, review, reviewed, options: settings })
     let child: ReturnType<EngineInterface['process']['spawn']>
     try {

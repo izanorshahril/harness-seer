@@ -2,7 +2,7 @@
 
 import type { EngineInterface } from 'claude-code'
 
-import { CANNOT_START, LOG_WINDOW_MS, MAX_LOG, UUID, exeOf, homeOf, jsonLines, windowName } from './shared'
+import { CANNOT_START, LOG_WINDOW_MS, MAX_LOG, UUID, exeOf, homeOf, jsonLines, seePage, windowName } from './shared'
 import type { Harness, HostFacts, Launch, Limit, LogUsage, Step } from './types'
 
 // ---------- Start ----------
@@ -213,10 +213,13 @@ export const codex: Harness = {
     if (access === 'write') lines.push('Git metadata is read-only in your sandbox, so do not run git add or git commit: leave your changes in the working tree for the caller to commit.')
     return lines
   },
-  closing({ effort, review }) {
+  closing({ access, effort, review, windows }) {
     return [
       ...(effort === 'persistent'
         ? ['A persistent run needs an explicit definition of done and a way to verify it: if this brief lacks either, state the one you assume at the start.']
+        : []),
+      ...(access === 'write' && windows
+        ? [seePage('View its screenshots with view_image')]
         : []),
       review
         ? "You may request escalation through Codex automatic review to start a local headless browser on the project's own files or localhost. View its screenshots with view_image and fix what you see. If refused, report the command for the caller. Do not retry other blocked builds or apps."
