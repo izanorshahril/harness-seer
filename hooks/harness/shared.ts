@@ -2,13 +2,26 @@
 
 import type { EngineInterface } from 'claude-code'
 
-/** No log over this size is read. */
+/** No log over this size is read whole; see `lastLineWith`. */
 export const MAX_LOG = 4_000_000
 /** How long after a run's start its log may begin. */
 export const LOG_WINDOW_MS = 3 * 60_000
 
 export async function homeOf($: EngineInterface) {
   return (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+}
+
+/**
+ * The last line in a large log's final MB that holds `word`, or '' when there is none. The engine reads whole files
+ * only, up to 4 MiB. The path and the word go in the environment, so neither is shell code.
+ */
+export async function lastLineWith($: EngineInterface, path: string, word: string): Promise<string> {
+  const argv = (await onWindows($))
+    ? ['pwsh.exe', '-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference="Stop"; $f=[IO.File]::Open($env:HS_LOG,"Open","Read","ReadWrite,Delete"); try { [void]$f.Seek(-[Math]::Min(1MB,$f.Length),"End"); $r=[IO.StreamReader]::new($f); $hit=""; while($null -ne ($l=$r.ReadLine())){ if($l.Contains($env:HS_WORD)){ $hit=$l } }; [Console]::Out.Write($hit) } finally { $f.Dispose() }']
+    : ['sh', '-c', 'tail -c 1048576 "$HS_LOG" | grep -F -- "$HS_WORD" | tail -n 1']
+  const answer = await $.process.run(argv, { env: { HS_LOG: path, HS_WORD: word }, timeoutMs: 20_000 }).catch(() => undefined)
+  return answer?.exitCode === 0 ? answer.stdout.trim() : ''
 }
 
 export async function onWindows($: EngineInterface) {

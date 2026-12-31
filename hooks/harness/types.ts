@@ -127,6 +127,8 @@ export type Harness = {
     message(row: unknown): string | undefined
     /** The use of the rows from `from` on, when `rows` holds everything up to the run's end. */
     share(rows: readonly string[], from: number): LogUsage | undefined
+    /** A word on the row that holds the conversation's running total, for a log too large to read whole. Left out when rows must be added up. */
+    totalOn?: string
     /** The commands and edits in these rows, or undefined when they are in a form it does not know. Without this part a run has no receipt. */
     steps?(rows: readonly string[]): Step[] | undefined
     /** The id the CLI resumes a conversation by. */

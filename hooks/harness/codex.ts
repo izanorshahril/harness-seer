@@ -2,7 +2,7 @@
 
 import type { EngineInterface } from 'claude-code'
 
-import { CANNOT_START, LOG_WINDOW_MS, MAX_LOG, UUID, exeOf, homeOf, jsonLines, seePage, windowName } from './shared'
+import { CANNOT_START, LOG_WINDOW_MS, MAX_LOG, UUID, exeOf, homeOf, jsonLines, lastLineWith, seePage, windowName } from './shared'
 import type { Harness, HostFacts, Launch, Limit, LogUsage, Step } from './types'
 
 // ---------- Start ----------
@@ -41,9 +41,12 @@ const limitOf = (value: unknown): Limit | undefined => {
   }
 }
 
+// On each row that has the plan limits. A run stopped by its limit ends on a row whose `primary` is null.
+const LIMITS = '"primary":{'
+
 /** The last rate limits a Codex session log recorded (`"rate_limits":{"primary":...,"secondary":...}`). */
 export const codexLimits = (log: string, seenAt: number): CodexLimits | undefined => {
-  const at = log.lastIndexOf('"rate_limits":{')
+  const at = log.lastIndexOf(LIMITS)
   if (at < 0) return undefined
   const lineEnd = log.indexOf('\n', at)
   const line = log.slice(log.lastIndexOf('\n', at) + 1, lineEnd < 0 ? undefined : lineEnd)
@@ -87,10 +90,14 @@ export async function refreshCodexPlan($: EngineInterface): Promise<void> {
     for (const back of [0, 1]) {
       const dir = `${sessions(home)}/${dayPart(now - back * 86_400_000)}`
       if (!(await $.fs.exists(dir))) continue
-      const logs = (await $.fs.list(dir)).filter(entry => entry.kind === 'file' && entry.name.endsWith('.jsonl') && entry.size < MAX_LOG)
+      const logs = (await $.fs.list(dir)).filter(entry => entry.kind === 'file' && entry.name.endsWith('.jsonl'))
       // Newest first; a log that has no limits yet (a run just started) gives way to the one before it.
       for (const entry of [...logs].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 3)) {
-        const limits = codexLimits(await $.fs.read(`${dir}/${entry.name}`), entry.mtimeMs)
+        const path = `${dir}/${entry.name}`
+        // The run that used the most has the largest log, so skipping it would show old limits. A size listed while
+        // the log is open can lag, so a failed read falls back to its end too.
+        const whole = entry.size < MAX_LOG ? await $.fs.read(path).catch(() => undefined) : undefined
+        const limits = codexLimits(whole ?? (await lastLineWith($, path, LIMITS)), entry.mtimeMs)
         if (limits) {
           use = limits
           return
@@ -233,7 +240,7 @@ export const codex: Harness = {
     commits: 'Codex cannot commit from its sandbox, so its changes stay uncommitted in the worktree: you review and commit them.',
     effort: 'max and ultra are for Codex models that list them; Codex quietly runs another level when its model lacks the one asked for',
     effortMore:
-      'persistent is not a higher effort but a separate mode, for Codex with model gpt-6.3-astra only: it keeps working on a long task and can run for hours, up to a day. Use it only when the user asks for it. Its token figures stop updating once its log passes 4 MiB.',
+      'persistent is not a higher effort but a separate mode, for Codex with model gpt-6.3-astra only: it keeps working on a long task and can run for hours, up to a day. Use it only when the user asks for it.',
     approvals: 'Codex write only. review lets Codex automatically approve commands outside the sandbox.',
   },
 
@@ -246,6 +253,7 @@ export const codex: Harness = {
       [...new Set([dayPart(at), dayPart(at + LOG_WINDOW_MS)])].map(day => ({ dir: `${sessions(home)}/${day}`, prefix: `${day}/`, kind: 'file' as const })),
     path: (home, name) => `${sessions(home)}/${name}`,
     usage: codexLogUsage,
+    totalOn: '"total_token_usage":{',
     message(row) {
       const { type, payload } = row as { type?: unknown; payload?: { type?: unknown; role?: unknown; content?: { text?: unknown }[] } }
       if (type !== 'response_item' || payload?.type !== 'message' || payload.role !== 'user') return undefined

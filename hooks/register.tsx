@@ -4,7 +4,7 @@ import type { EngineInterface, Register, RenderElement } from 'claude-code'
 import type { Kind, Receipt, Run, RunGroup, RunState, SharedRun, SharedSession, Task } from '../types'
 import { BG, EMPTY, MUTED, STATE_HUE, TEXT, TONE, bandSvg, critterSvg, kindHue } from './art'
 import { HARNESSES, harnessFor, isHarnessId, refreshPlan } from './harness'
-import { MAX_LOG, homeOf, onWindows, whereIs } from './harness/shared'
+import { MAX_LOG, homeOf, lastLineWith, onWindows, whereIs } from './harness/shared'
 import type { Access, Harness, Launch, Limit, LogUsage, Options } from './harness/types'
 import type { TaskEnd } from './logic'
 import {
@@ -50,7 +50,8 @@ import {
   taskEnds,
   taskOfAgent,
   taskOfRun,
-  tokensOf,
+  closingTokens,
+  tokenText,
   toneOf,
   usageFigure,
   terminalTabTitles,
@@ -407,6 +408,10 @@ const syncUsageOnce = async ($: EngineInterface) => {
       let usage: LogUsage | undefined
       if (name) {
         usage = await readUsage($, run, harness, home, name).catch(() => undefined)
+        // Past the size limit its last row still has the total, which is this run's own when no other run shares the conversation.
+        const word = harness.log.totalOn
+        if (!usage && word && list.every(one => one.id === run.id || one.logId !== run.logId))
+          usage = harness.log.usage(await lastLineWith($, harness.log.path(home, name), word))
       } else {
         const seen = seenLogs.get(run.id)
         const fresh = (await logNames($, harness, home, run.startedAt)).filter(one => !claimed.has(one) && !seen?.has(one))
@@ -424,7 +429,11 @@ const syncUsageOnce = async ($: EngineInterface) => {
           claimed.add(best.name)
         }
       }
-      if (!name || !usage) continue
+      if (!name || !usage) {
+        // Its log was read before and no longer is: past the size limit, the counts stay at the last ones seen.
+        if (run.logId && run.cached !== undefined && !run.usageCut) await patchRun($, run.id, { usageCut: true })
+        continue
+      }
       const found = usage
       const logId = name
       // A follow-up's part of the log ends at its own last request, which is the conversation's latest too.
@@ -434,6 +443,7 @@ const syncUsageOnce = async ($: EngineInterface) => {
         ...(lastRequestAt ? { lastRequestAt } : {}),
         tokens: found.tokens || run.tokens,
         cached: found.cached,
+        usageCut: undefined,
         ...(found.credits === undefined ? {} : { credits: found.credits }),
         ...(found.model && (!run.model || run.model === 'default') ? { model: found.model } : {}),
         // The log wins: a CLI may quietly run another level when the model lacks the one asked for.
@@ -989,7 +999,7 @@ export const register: Register = (on, options) => {
           ...preview(answer || diagnostics),
           ...(outputError ? { outputError } : {}),
           // A closing figure covers the whole conversation; a follow-up's own share comes from the log.
-          ...(earlier ? {} : { tokens: tokensOf(recent) }),
+          ...(earlier ? {} : closingTokens((await read($, runs)).find(one => one.id === id), recent)),
           summary: failure || summarize(recent) || '(no output)',
         })
       } catch {
@@ -1124,7 +1134,7 @@ export const register: Register = (on, options) => {
             state,
             endedAt: await $.clock.now(),
             output,
-            tokens: tokensOf(output),
+            ...closingTokens((await read($, runs)).find(one => one.id === id), output),
             summary: ran.deny ?? (summarize(output) || '(no output)'),
           })
         }
@@ -1350,8 +1360,7 @@ export const register: Register = (on, options) => {
       const estimate = live ? (past ? 'past usual' : `est ~${Math.round(fraction * 100)}%`) : run.state === 'done' ? '100%' : `${Math.round(fraction * 100)}%`
       const spec = [run.model, run.effort].filter(word => word && word !== 'default').map(redact).join(' ')
       // Tokens are what a harness run costs; a shell task spends none, so it shows none.
-      const cachedShare = run.tokens && run.cached ? Math.round((run.cached / run.tokens) * 100) : 0
-      const usage = run.kind === 'shell' || !run.tokens ? '' : `${compactCount(run.tokens)} tok${cachedShare ? ` (${cachedShare}% cached)` : ''}${run.credits ? ` · ${creditText(run.credits)}` : ''}`
+      const usage = run.kind === 'shell' || !run.tokens ? '' : `${tokenText(run)}${run.credits ? ` · ${creditText(run.credits)}` : ''}`
       const end =
         mine && live
           ? stops.has(run.id)

@@ -328,6 +328,7 @@ export const share = (session: string, project: string, updatedAt: number, list:
       summary: run.source === 'agent' || run.taskId || run.tabId ? redact(run.summary).slice(0, 200) : '',
       tokens: run.tokens,
       cached: run.cached,
+      usageCut: run.usageCut,
       credits: run.credits,
       steps: run.steps,
       look: run.look,
@@ -366,6 +367,7 @@ export const asSharedSession = (value: unknown): SharedSession | undefined => {
       summary: text(run.summary, 200),
       tokens: count(run.tokens),
       cached: count(run.cached),
+      usageCut: run.usageCut === true || undefined,
       credits: count(run.credits),
       steps: count(run.steps),
       look: count(run.look),
@@ -446,6 +448,23 @@ export const tokensOf = (output: string): number | undefined => {
   const hit = /tokens used[:\s]*([\d,]+)/i.exec(output)
   const n = hit ? Number(hit[1]?.replace(/,/g, '')) : NaN
   return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+/**
+ * The tokens to record as a run ends. Codex's closing figure leaves cached tokens out, so it never replaces a
+ * count from the run's own log, which has them.
+ */
+export const closingTokens = (run: Pick<Run, 'tokens' | 'cached'> | undefined, output: string): { tokens?: number } => {
+  const tokens = run?.cached === undefined ? tokensOf(output) : undefined
+  return tokens === undefined ? {} : { tokens }
+}
+
+/** A run's tokens and cached share. A `+` marks a count that stopped when the log grew too large to read. */
+export const tokenText = (run: Pick<Run, 'tokens' | 'cached' | 'usageCut'>): string => {
+  if (!run.tokens) return ''
+  // Rows saved by an earlier version can hold a total without cached tokens beside a cached count.
+  const share = run.cached && run.cached <= run.tokens ? Math.round((run.cached / run.tokens) * 100) : 0
+  return `${compactCount(run.tokens)}${run.usageCut ? '+' : ''} tok${share ? ` (${share}% cached)` : ''}`
 }
 
 // How long a run of a kind usually takes, before this session has finished any.

@@ -64,6 +64,8 @@ export type Run = {
   tabId?: string
   /** Tokens served from cache, out of `tokens`. */
   cached?: number
+  /** The log grew too large to read, so `tokens` and `cached` stop at the last counts seen. */
+  usageCut?: boolean
   /** The harness's own log this run's usage comes from (a session file or a conversation id). */
   logId?: string
   /** Which of its kind's characters draws this run (a hat and a coat). */

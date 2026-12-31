@@ -40,6 +40,7 @@ Runs started with the same `group` name wake the session once, when the last one
 The notice of a Codex or Agy run lists the tests, builds, linters and type checks it really made, read from its own log and never from its answer.
 It shows the last run of up to four commands, failures first; `result` has them all in `receipt`, up to the latest 60.
 
+- A log over 4 MB is not read whole, so a run's checks are unknown past that size. Codex's token total and plan limits are then read from the log's end. A `+` after a token count means the count stopped there: an Agy run, or a conversation shared by several runs.
 - `exit unknown` means the log gives no exit code. `Checks: unknown` means the log was not found, is over 4 MB or is in a form this mod does not know; it does not mean there were none.
 - `exit 0 of a longer command line` means the code covers more than the check, as in `cargo test | Select-Object -Last 8` or `cargo test; git status`, which can hide a failure.
 - It also says whether files changed after the last check began. Edits by the CLI's own edit tool are certain; a command that could write files is only "may have".

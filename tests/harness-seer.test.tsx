@@ -18,6 +18,8 @@ import {
   progressOf,
   redact,
   tokensOf,
+  closingTokens,
+  tokenText,
   toneOf,
   usageFigure,
   windowName,
@@ -824,6 +826,8 @@ test('codex tokens and rate limits are read from its output and logs', () => {
   expect(windowName(300)).toBe('5h')
   expect(windowName(10080)).toBe('7D')
   expect(codexLimits('{"x":1}', 1)).toBeUndefined()
+  // A run stopped by its limit ends on a row without limits; the row before it counts.
+  expect(codexLimits(`${log}{"payload":{"type":"token_count","rate_limits":{"primary":null,"secondary":null}}}\n`, 1)).toEqual(limits)
 })
 
 test('a stop delivered into a running turn ends the run', async ($, on) => {
@@ -1164,6 +1168,102 @@ test('a log belongs to the run whose brief it holds, and each run of a conversat
   const agy = [asked(`/plan ${runMark('agy-1')} x`), step(100, 0), asked(`${runMark('agy-2')} y`), step(10, 90)].join('\n')
   expect([runLogUsage('agy', agy, 'agy-1')?.tokens, runLogUsage('agy', agy, 'agy-2')?.tokens, runLogUsage('agy', agy, 'agy-2')?.cached]).toEqual([101, 101, 90])
   expect(runLogUsage('agy', agy, 'agy-3')).toBeUndefined()
+})
+
+for (const tail of [true, false])
+test(`a run whose log grows too large ${tail ? 'gets its total from the end of the log' : 'and cannot be read keeps its last counts'}`, async ($, on) => {
+  const START = Date.parse('2026-12-31T04:40:00.000Z')
+  const clock = mock.clock(on, { now: START })
+  on('command.register', () => ({ value: { command: 'runs' } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__harness-seer__${(e as { name: string }).name}` } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  mock.env(on, { USERPROFILE: 'C:/u', OS: 'Windows_NT' })
+  const asked: string[] = []
+  on('process.run', (_, e) => {
+    const env = (e as { init?: { env?: Record<string, string> } }).init?.env
+    if (!env?.HS_LOG) return { value: { exitCode: 1, stdout: '', stderr: '' } }
+    asked.push(env.HS_LOG)
+    return { value: tail ? { exitCode: 0, stdout: totalRow(15_052_745, 14_748_259), stderr: '' } : { exitCode: 1, stdout: '', stderr: '' } }
+  })
+  const files = new Map<string, string>()
+  on('fs.write', (_, e) => {
+    files.set(e.path.replace(/\\/g, '/'), e.text)
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('ui.toast', () => ({ value: undefined }))
+  let log = ''
+  let tooLarge = false
+  on('fs.exists', () => ({ value: true }))
+  on('fs.list', (_, e) => ({
+    value: String((e as { path?: string }).path).replace(/\\/g, '/').includes('/.codex/sessions/') && log
+      ? [{ name: 'rollout-big.jsonl', kind: 'file', size: tooLarge ? 7_368_061 : 100, mtimeMs: START, isLink: false }]
+      : [],
+  }))
+  on('fs.read', (_, e) => {
+    if (tooLarge || !String((e as { path: string }).path).endsWith('rollout-big.jsonl')) throw new Error('cannot read')
+    return { value: log }
+  })
+  let finish = () => {}
+  const held = new Promise<void>(resolve => (finish = resolve))
+  on('process.spawn', async function* (_, e) {
+    log = [`{"timestamp":"${new Date(START).toISOString()}","type":"session_meta","payload":{}}`, userRow(String((e as { input?: string }).input)), totalRow(8_900_000, 8_640_000)].join('\n')
+    yield { stream: 'stdout', text: 'working' } as never
+    await held
+    yield { stream: 'stderr', text: '\ntokens used\n304,486\n' } as never
+    return { value: { code: 1 } } as never
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.root', () => ({ value: 'D:/r/app' }))
+  const shared = () => [...files].filter(([path]) => path.includes('/sessions/')).map(([, text]) => JSON.parse(text).runs?.[0]).at(-1)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__harness-seer__run', harness: 'codex', prompt: 'build' })
+  await clock.advance(20_000)
+  expect([shared()?.tokens, shared()?.cached, shared()?.usageCut]).toEqual([8_900_000, 8_640_000, undefined])
+  tooLarge = true
+  finish()
+  await settle(() => shared()?.state === 'failed')
+  await clock.advance(20_000)
+  expect([shared()?.tokens, shared()?.cached, shared()?.usageCut]).toEqual(tail ? [15_052_745, 14_748_259, undefined] : [8_900_000, 8_640_000, true])
+  expect(tokenText(shared())).toBe(tail ? '15.1M tok (98% cached)' : '8.9M+ tok (97% cached)')
+  expect(asked.at(-1)).toContain('rollout-big.jsonl')
+})
+
+test('a cached share is never shown above 100%, and a closing figure counts only without a log', () => {
+  // Rows an earlier version saved.
+  expect(tokenText({ tokens: 304_486, cached: 8_640_000 })).toBe('304k tok')
+  expect(tokenText({ tokens: 1000, cached: 1000 })).toBe('1k tok (100% cached)')
+  expect(tokenText({})).toBe('')
+  expect(closingTokens({ tokens: 5000, cached: 0 }, 'tokens used 900')).toEqual({})
+  expect(closingTokens({}, 'tokens used 900')).toEqual({ tokens: 900 })
+  expect(closingTokens({ tokens: 5000 }, 'no figure')).toEqual({})
+})
+
+test('Codex limits come from the newest log, however large it is', async ($, on) => {
+  const NOW = Date.parse('2026-12-31T05:20:00.000Z')
+  mock.clock(on, { now: NOW })
+  mock.env(on, { USERPROFILE: 'C:/u', OS: 'Windows_NT' })
+  const row = (used: number) => `{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":${used},"window_minutes":300,"resets_at":1798707000}}}}`
+  on('fs.exists', () => ({ value: true }))
+  on('fs.list', () => ({
+    value: [
+      { name: 'rollout-older.jsonl', kind: 'file', size: 100, mtimeMs: NOW - 3_000_000, isLink: false },
+      { name: 'rollout-big.jsonl', kind: 'file', size: 7_368_061, mtimeMs: NOW, isLink: false },
+    ],
+  }))
+  on('fs.read', () => ({ value: row(42) }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: row(99), stderr: '' } }))
+  on('command.register', () => ({ value: { command: 'runs' } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__harness-seer__${(e as { name: string }).name}` } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'harness-seer', component: 'Pane', requestId: 'harness-seer', surface: 'desktop', props: {} } as never)
+  const shows = async (figure: RegExp) => Boolean(await ui.find({ type: 'Text', text: figure }).catch(() => undefined))
+  for (let i = 0; i < 100 && !(await shows(/99%/)); i += 1) await new Promise<void>(resolve => setTimeout(resolve, 5))
+  expect([await shows(/99%/), await shows(/42%/)]).toEqual([true, false])
+  await ui.unmount()
 })
 
 test('a conversation id is read only from a log name that has one', () => {
